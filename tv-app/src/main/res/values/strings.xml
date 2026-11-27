@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TV-Link ТВ</string>
+    <string name="accessibility_service_label">TV-Link Управление ТВ</string>
+    <string name="accessibility_service_description">Позволяет смартфону по Wi-Fi управлять навигацией Android TV (пульт, Назад, Домой, курсор мыши), вводить текст и вставлять из буфера обмена.</string>
+    <string name="ime_service_label">TV-Link Клавиатура</string>
+    <string name="notif_channel_name">Служба TV-Link</string>
+    <string name="notif_channel_desc">Фоновое подключение пульта, буфера обмена и передачи файлов по Wi-Fi</string>
+</resources>

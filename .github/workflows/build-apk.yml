@@ -1,0 +1,75 @@
+name: Build RemoteTV APKs (TV + Phone)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apks:
+    name: Compile RemoteTV-TV & RemoteTV-Phone APKs
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Gradle 8.9
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Both Release APKs
+        run: gradle :tv-app:assembleRelease :phone-app:assembleRelease --stacktrace
+
+      - name: Collect Renamed APKs
+        run: |
+          mkdir -p dist
+          TV_APK=$(find tv-app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
+          PHONE_APK=$(find phone-app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
+          if [ -z "$TV_APK" ] || [ -z "$PHONE_APK" ]; then
+            echo "ERROR: APK output not found!"
+            ls -la tv-app/build/outputs/apk/release/ phone-app/build/outputs/apk/release/ || true
+            exit 1
+          fi
+          cp "$TV_APK" dist/RemoteTV-TV.apk
+          cp "$PHONE_APK" dist/RemoteTV-Phone.apk
+          ls -lh dist/
+
+      - name: Upload APK Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: RemoteTV-APKs
+          path: dist/*.apk
+          retention-days: 30
+
+      - name: Publish GitHub Release with Both APKs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-latest
+          name: "RemoteTV v1.0.0 — Пульт, Клавиатура, Буфер обмена и Файлы для Android TV"
+          body: |
+            ### RemoteTV v1.0.0 — Комплект из 2 программ (Android TV + Android смартфон)
+
+            1. **`RemoteTV-TV.apk`** — устанавливается на **Android TV / ТВ-приставку**.
+            2. **`RemoteTV-Phone.apk`** — устанавливается на **Android-смартфон или планшет**.
+
+            **Возможности:**
+            - Автопоиск Android TV по Wi-Fi (и общей точке доступа) + ручное подключение по IP и PIN-коду.
+            - Полноценный пульт (D-Pad, OK, Назад, Домой, Недавние, Громкость, Медиа, Питание).
+            - Виртуальная мышь / тачпад с курсором поверх приложений Android TV и прокруткой.
+            - Ввод текста (русский, английский, ссылки, пароли), режим «Живой ввод» и мгновенная вставка из буфера обмена (двусторонний обмен буфером).
+            - Быстрая передача файлов по Wi-Fi в обе стороны (Смартфон ⇄ Android TV), поддержка «Поделиться → TV-Link Пульт», запуск и установка APK на ТВ.
+            - Список и запуск приложений, установленных на Android TV, в 1 нажатие.
+          files: dist/*.apk
+          make_latest: true
+          overwrite_files: true

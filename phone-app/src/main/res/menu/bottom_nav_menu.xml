@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item
+        android:id="@+id/nav_remote"
+        android:icon="@drawable/ic_remote"
+        android:title="Пульт" />
+    <item
+        android:id="@+id/nav_touchpad"
+        android:icon="@drawable/ic_mouse"
+        android:title="Мышь" />
+    <item
+        android:id="@+id/nav_keyboard"
+        android:icon="@drawable/ic_keyboard"
+        android:title="Текст" />
+    <item
+        android:id="@+id/nav_files"
+        android:icon="@drawable/ic_folder"
+        android:title="Файлы" />
+    <item
+        android:id="@+id/nav_apps"
+        android:icon="@drawable/ic_apps"
+        android:title="ТВ-Прил." />
+</menu>

@@ -1,0 +1,12 @@
+*.iml
+.gradle
+/local.properties
+/.idea
+.DS_Store
+/build
+/tv-app/build
+/phone-app/build
+/captures
+.externalNativeBuild
+.cxx
+/dist

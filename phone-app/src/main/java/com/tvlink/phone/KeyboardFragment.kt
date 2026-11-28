@@ -44,7 +44,7 @@ class KeyboardFragment : Fragment() {
         historyAdapter = HistoryAdapter { text ->
             binding.etMainText.setText(text)
             binding.etMainText.setSelection(text.length)
-            if (TvClient.isConnected()) {
+            if (TvClient.isAnyRemoteConnected()) {
                 TvClient.sendText(text, mode = "APPEND", submit = false)
                 Toast.makeText(requireContext(), "Отправлено на ТВ", Toast.LENGTH_SHORT).show()
             }
@@ -62,7 +62,7 @@ class KeyboardFragment : Fragment() {
                     return
                 }
                 val current = s?.toString() ?: ""
-                if (TvClient.isConnected()) {
+                if (TvClient.isAnyRemoteConnected()) {
                     if (current.length > previousLiveText.length && current.startsWith(previousLiveText)) {
                         val added = current.substring(previousLiveText.length)
                         TvClient.sendText(added, mode = "APPEND", submit = false)
@@ -192,7 +192,7 @@ class KeyboardFragment : Fragment() {
     }
 
     private fun ensureConnected(): Boolean {
-        if (!TvClient.isConnected()) {
+        if (!TvClient.isAnyRemoteConnected()) {
             Toast.makeText(requireContext(), "Сначала подключитесь к Android TV", Toast.LENGTH_SHORT).show()
             (activity as? MainActivity)?.openConnectDialog()
             return false

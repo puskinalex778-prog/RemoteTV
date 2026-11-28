@@ -33,7 +33,7 @@
             android:layout_height="match_parent"
             android:orientation="vertical">
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnScrollUp"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
@@ -45,7 +45,7 @@
                 android:textColor="@color/accent_blue"
                 android:textSize="12sp" />
 
-            <Button
+            <androidx.appcompat.widget.AppCompatButton
                 android:id="@+id/btnScrollDown"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
@@ -65,7 +65,7 @@
         android:layout_marginTop="10dp"
         android:orientation="horizontal">
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnLeftClick"
             android:layout_width="0dp"
             android:layout_height="48dp"
@@ -76,7 +76,7 @@
             android:textAllCaps="false"
             android:textColor="@color/text_primary" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnLongClick"
             android:layout_width="0dp"
             android:layout_height="48dp"
@@ -87,7 +87,7 @@
             android:textAllCaps="false"
             android:textColor="@color/text_primary" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnMouseBack"
             android:layout_width="0dp"
             android:layout_height="48dp"
@@ -98,7 +98,7 @@
             android:textAllCaps="false"
             android:textColor="@color/text_primary" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnHideCursor"
             android:layout_width="0dp"
             android:layout_height="48dp"

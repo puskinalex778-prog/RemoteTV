@@ -18,15 +18,18 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tvlink.phone.databinding.ActivityMainBinding
+import com.tvlink.phone.databinding.DialogAtvPairBinding
 import com.tvlink.phone.databinding.DialogConnectBinding
 import com.tvlink.phone.databinding.ItemDiscoveredTvBinding
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
     private var connectDialog: AlertDialog? = null
+    private var pairDialog: AlertDialog? = null
     private var scanCollectorJob: Job? = null
     private val pendingShareUris = mutableListOf<Uri>()
 
@@ -39,9 +42,8 @@ class MainActivity : AppCompatActivity() {
         setupTopBar()
         observeConnection()
 
-        // Try auto-connecting to last known TV
         val lastIp = PhonePrefs.getLastIp(this)
-        if (lastIp.isNotBlank() && !TvClient.isConnected()) {
+        if (lastIp.isNotBlank() && !TvClient.isAnyRemoteConnected()) {
             TvClient.connect(this, lastIp, PhonePrefs.getPinForIp(this, lastIp))
         }
 
@@ -73,7 +75,7 @@ class MainActivity : AppCompatActivity() {
                     openConnectDialog()
                 }
             } else if (!sharedText.isNullOrBlank()) {
-                if (TvClient.isConnected()) {
+                if (TvClient.isAnyRemoteConnected()) {
                     TvClient.setTvClipboard(sharedText, paste = true)
                     PhonePrefs.addHistory(this, sharedText)
                     Toast.makeText(this, "Текст/ссылка отправлены на Android TV", Toast.LENGTH_LONG).show()
@@ -137,55 +139,175 @@ class MainActivity : AppCompatActivity() {
         binding.btnConnectTop.setOnClickListener {
             openConnectDialog()
         }
+        binding.btnBannerPairNow.setOnClickListener {
+            val ip = TvClient.currentTargetIp() ?: PhonePrefs.getLastIp(this)
+            if (ip.isNotBlank()) {
+                startNativeTvPairing(ip)
+            } else {
+                openConnectDialog()
+            }
+        }
+        binding.bannerNativePair.setOnClickListener {
+            binding.btnBannerPairNow.performClick()
+        }
         binding.tvAccWarning.setOnClickListener {
-            TvClient.refreshStatus()
-            Toast.makeText(
-                this,
-                "Откройте TV-Link ТВ на телевизоре и включите «Службу управления (Спец. возможности)»",
-                Toast.LENGTH_LONG
-            ).show()
+            if (TvClient.isConnected()) {
+                TvClient.openAccessibilitySettingsOnTv()
+                Toast.makeText(
+                    this,
+                    "На ТВ открыты «Спец. возможности» — включите «TV-Link Управление ТВ»",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
     }
 
     private fun observeConnection() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
-                TvClient.connectionStatus.collect { status ->
-                    when (status) {
-                        is ConnectionStatus.Disconnected -> {
+                combine(TvClient.connectionStatus, AtvRemoteV2Client.state) { comp, native ->
+                    comp to native
+                }.collect { (comp, native) ->
+                    val nativeConnected = native is NativeRemoteState.Connected
+                    val compConnected = comp is ConnectionStatus.Connected
+
+                    when {
+                        nativeConnected && compConnected -> {
+                            val c = comp as ConnectionStatus.Connected
+                            binding.tvConnTitle.text = "● ${c.tvName}"
+                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
+                            binding.tvConnSub.text = "${c.ip} · Пульт TV v2: ОК · Файлы/Буфер: ОК"
+                            binding.btnConnectTop.text = "Сменить"
+                            binding.bannerNativePair.visibility = View.GONE
+                            binding.tvAccWarning.visibility = View.GONE
+                            connectDialog?.dismiss()
+                        }
+                        nativeConnected -> {
+                            val n = native as NativeRemoteState.Connected
+                            binding.tvConnTitle.text = "● ${n.tvModel}"
+                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
+                            binding.tvConnSub.text = "${n.ip} · Системный пульт TV v2: ОК"
+                            binding.btnConnectTop.text = "Сменить"
+                            binding.bannerNativePair.visibility = View.GONE
+                            binding.tvAccWarning.visibility = View.GONE
+                            connectDialog?.dismiss()
+                        }
+                        compConnected -> {
+                            val c = comp as ConnectionStatus.Connected
+                            binding.tvConnTitle.text = "● ${c.tvName}"
+                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
+                            val nativeTxt = when (native) {
+                                is NativeRemoteState.Connecting -> "подключение пульта..."
+                                is NativeRemoteState.NeedsPairing -> "нужно спаривание пульта"
+                                else -> if (c.accessibilityEnabled) "Спец. возм.: ОК" else "нужно спарить пульт"
+                            }
+                            binding.tvConnSub.text = "${c.ip} · Файлы/Прил.: ОК · $nativeTxt"
+                            binding.btnConnectTop.text = "Сменить"
+
+                            val showPairBanner = native is NativeRemoteState.NeedsPairing ||
+                                native is NativeRemoteState.PairingCodeShown
+                            binding.bannerNativePair.visibility = if (showPairBanner) View.VISIBLE else View.GONE
+                            binding.tvAccWarning.visibility =
+                                if (!showPairBanner && !c.accessibilityEnabled) View.VISIBLE else View.GONE
+                            connectDialog?.dismiss()
+                        }
+                        native is NativeRemoteState.NeedsPairing -> {
+                            binding.tvConnTitle.text = "● Android TV найден"
+                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.accent_blue))
+                            binding.tvConnSub.text = "${native.ip} · Нажмите «Спарить» для подключения пульта"
+                            binding.btnConnectTop.text = "Подключить"
+                            binding.bannerNativePair.visibility = View.VISIBLE
+                            binding.tvAccWarning.visibility = View.GONE
+                        }
+                        comp is ConnectionStatus.Connecting || native is NativeRemoteState.Connecting -> {
+                            val ip = (comp as? ConnectionStatus.Connecting)?.ip
+                                ?: (native as? NativeRemoteState.Connecting)?.ip
+                                ?: ""
+                            binding.tvConnTitle.text = "● Подключение..."
+                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_warn))
+                            binding.tvConnSub.text = "Соединение с $ip..."
+                            binding.btnConnectTop.text = "Отмена"
+                            binding.bannerNativePair.visibility = View.GONE
+                            binding.tvAccWarning.visibility = View.GONE
+                        }
+                        comp is ConnectionStatus.Error -> {
+                            binding.tvConnTitle.text = "● Ошибка подключения"
+                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_err))
+                            binding.tvConnSub.text = comp.message
+                            binding.btnConnectTop.text = "Подключить"
+                            binding.bannerNativePair.visibility = View.GONE
+                            binding.tvAccWarning.visibility = View.GONE
+                        }
+                        else -> {
                             binding.tvConnTitle.text = "● Не подключено"
                             binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_secondary))
                             binding.tvConnSub.text = "Нажмите «Подключить» для поиска Android TV по Wi-Fi"
                             binding.btnConnectTop.text = "Подключить"
-                            binding.tvAccWarning.visibility = View.GONE
-                        }
-                        is ConnectionStatus.Connecting -> {
-                            binding.tvConnTitle.text = "● Подключение..."
-                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_warn))
-                            binding.tvConnSub.text = "Соединение с ${status.ip}..."
-                            binding.btnConnectTop.text = "Отмена"
-                            binding.tvAccWarning.visibility = View.GONE
-                        }
-                        is ConnectionStatus.Connected -> {
-                            binding.tvConnTitle.text = "● ${status.tvName}"
-                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
-                            binding.tvConnSub.text = "Wi-Fi: ${status.ip} · Подключено"
-                            binding.btnConnectTop.text = "Сменить"
-                            binding.tvAccWarning.visibility =
-                                if (status.accessibilityEnabled) View.GONE else View.VISIBLE
-                            connectDialog?.dismiss()
-                        }
-                        is ConnectionStatus.Error -> {
-                            binding.tvConnTitle.text = "● Ошибка подключения"
-                            binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_err))
-                            binding.tvConnSub.text = status.message
-                            binding.btnConnectTop.text = "Подключить"
+                            binding.bannerNativePair.visibility = View.GONE
                             binding.tvAccWarning.visibility = View.GONE
                         }
                     }
                 }
             }
         }
+    }
+
+    fun startNativeTvPairing(ip: String) {
+        Toast.makeText(this, "Запрос кода спаривания на экране Android TV...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val res = AtvRemoteV2Client.startPairing(applicationContext, ip)
+            if (res.isSuccess) {
+                showNativePairCodeDialog(ip)
+            } else {
+                val msg = res.exceptionOrNull()?.localizedMessage ?: "Не удалось начать спаривание"
+                Toast.makeText(this@MainActivity, "Спаривание недоступно: $msg", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun showNativePairCodeDialog(ip: String) {
+        pairDialog?.dismiss()
+        val pb = DialogAtvPairBinding.inflate(layoutInflater)
+        pb.tvPairInfo.text =
+            "На экране телевизора ($ip) появился 6-значный код (цифры и буквы A–F). Введите его ниже — пульт и ввод текста заработают во всех приложениях!"
+
+        val dlg = AlertDialog.Builder(this)
+            .setView(pb.root)
+            .setCancelable(false)
+            .create()
+
+        pb.btnPairCancel.setOnClickListener {
+            AtvRemoteV2Client.cancelPairing()
+            dlg.dismiss()
+        }
+
+        pb.btnPairConfirm.setOnClickListener {
+            val code = pb.etAtvPairCode.text?.toString()?.trim().orEmpty()
+            pb.tvPairError.visibility = View.GONE
+            pb.btnPairConfirm.isEnabled = false
+            pb.btnPairConfirm.text = "Проверка..."
+
+            lifecycleScope.launch {
+                val res = AtvRemoteV2Client.finishPairing(applicationContext, code)
+                if (res.isSuccess) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Пульт Android TV успешно спарен!",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    dlg.dismiss()
+                } else {
+                    pb.btnPairConfirm.isEnabled = true
+                    pb.btnPairConfirm.text = "Подтвердить код"
+                    pb.tvPairError.text = res.exceptionOrNull()?.message ?: "Неверный код"
+                    pb.tvPairError.visibility = View.VISIBLE
+                }
+            }
+        }
+
+        pairDialog = dlg
+        dlg.show()
+        pb.etAtvPairCode.requestFocus()
     }
 
     fun openConnectDialog() {
@@ -200,21 +322,24 @@ class MainActivity : AppCompatActivity() {
             if (savedPin.isNotBlank()) {
                 dialogBinding.etPin.setText(savedPin)
             }
-            if (!tv.pinRequired) {
-                TvClient.connect(this, tv.ip, "", tv.tcpPort)
+            if (!tv.hasCompanion) {
+                // Found via mDNS Android TV Remote v2 only
+                TvClient.connect(this, tv.ip, savedPin, tv.tcpPort, alsoConnectNative = true)
+            } else if (!tv.pinRequired) {
+                TvClient.connect(this, tv.ip, "", tv.tcpPort, alsoConnectNative = true)
             } else if (dialogBinding.etPin.text?.length == 4) {
-                TvClient.connect(this, tv.ip, dialogBinding.etPin.text.toString(), tv.tcpPort)
+                TvClient.connect(this, tv.ip, dialogBinding.etPin.text.toString(), tv.tcpPort, alsoConnectNative = true)
             } else {
                 dialogBinding.etPin.requestFocus()
-                Toast.makeText(this, "Введите 4-значный PIN с экрана Android TV", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Введите 4-значный PIN с экрана RemoteTV-TV (или нажмите Подключиться для пульта)", Toast.LENGTH_SHORT).show()
             }
         }
         dialogBinding.rvDiscovered.layoutManager = LinearLayoutManager(this)
         dialogBinding.rvDiscovered.adapter = adapter
 
         dialogBinding.btnRescan.setOnClickListener {
-            dialogBinding.tvScanStatus.text = "Сканирование Wi-Fi сети..."
-            TvClient.scanForTvs()
+            dialogBinding.tvScanStatus.text = "Сканирование Wi-Fi сети (mDNS + RemoteTV)..."
+            TvClient.scanForTvs(applicationContext)
         }
 
         dialogBinding.btnDisconnectDialog.setOnClickListener {
@@ -229,7 +354,7 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, "Введите IP-адрес Android TV", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            TvClient.connect(this, ip, pin)
+            TvClient.connect(this, ip, pin, alsoConnectNative = true)
         }
 
         val dlg = AlertDialog.Builder(this)
@@ -239,6 +364,7 @@ class MainActivity : AppCompatActivity() {
         dlg.setOnDismissListener {
             scanCollectorJob?.cancel()
             scanCollectorJob = null
+            TvClient.stopNsdDiscovery()
         }
 
         connectDialog = dlg
@@ -249,13 +375,13 @@ class MainActivity : AppCompatActivity() {
             TvClient.discoveredTvs.collect { list ->
                 adapter.submit(list)
                 dialogBinding.tvScanStatus.text = if (list.isEmpty()) {
-                    "Устройства TV-Link пока не найдены. Убедитесь, что TV-Link ТВ запущен в той же сети Wi-Fi, или введите IP вручную."
+                    "Поиск Android TV в Wi-Fi... Убедитесь, что смартфон и ТВ в одной сети, или введите IP вручную."
                 } else {
                     "Найдено устройств Android TV: ${list.size} (нажмите для подключения)"
                 }
             }
         }
-        TvClient.scanForTvs()
+        TvClient.scanForTvs(applicationContext)
     }
 
     private class DiscoveredTvAdapter(
@@ -278,8 +404,13 @@ class MainActivity : AppCompatActivity() {
         override fun onBindViewHolder(holder: VH, position: Int) {
             val tv = items[position]
             holder.binding.tvDiscoveredName.text = tv.name
-            holder.binding.tvDiscoveredIp.text = "${tv.ip}:${tv.tcpPort}"
-            holder.binding.tvDiscoveredPinTag.text = if (tv.pinRequired) "🔒 PIN" else "🔓 Без PIN"
+            holder.binding.tvDiscoveredIp.text = tv.ip
+            holder.binding.tvDiscoveredPinTag.text = when {
+                tv.hasCompanion && tv.hasNativeRemote -> "★ Пульт + Файлы"
+                tv.hasNativeRemote -> "📺 Пульт TV v2"
+                tv.pinRequired -> "🔒 PIN"
+                else -> "🔓 Без PIN"
+            }
             holder.binding.root.setOnClickListener { onSelect(tv) }
         }
 

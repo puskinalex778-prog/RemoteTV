@@ -26,7 +26,7 @@
                 android:id="@+id/tvConnTitle"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Не подключено"
+                android:text="● Не подключено"
                 android:textColor="@color/text_primary"
                 android:textSize="16sp"
                 android:textStyle="bold" />
@@ -40,7 +40,7 @@
                 android:textSize="12sp" />
         </LinearLayout>
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnConnectTop"
             android:layout_width="wrap_content"
             android:layout_height="38dp"
@@ -48,19 +48,56 @@
             android:paddingHorizontal="14dp"
             android:text="Подключить"
             android:textAllCaps="false"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- Accessibility warning banner when TV service not enabled -->
+    <!-- Native Android TV Remote v2 Pairing Banner -->
+    <LinearLayout
+        android:id="@+id/bannerNativePair"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#1D4ED8"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="14dp"
+        android:paddingVertical="9dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/tvBannerNativePair"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="🔗 Подключите системный пульт Android TV (код на экране ТВ) — кнопки заработают везде!"
+            android:textColor="#FFFFFF"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/btnBannerPairNow"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_round_btn"
+            android:paddingHorizontal="12dp"
+            android:text="Спарить"
+            android:textAllCaps="false"
+            android:textColor="@color/accent_blue"
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Optional Accessibility info banner (only when neither Native v2 nor Accessibility is active) -->
     <TextView
         android:id="@+id/tvAccWarning"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:background="#33F59E0B"
         android:paddingHorizontal="14dp"
-        android:paddingVertical="6dp"
-        android:text="⚠ На Android TV не включена служба управления (Спец. возможности). Включите её в приложении TV-Link ТВ."
+        android:paddingVertical="7dp"
+        android:text="⚠ Системный пульт и Спец. возможности не активны. Нажмите здесь, чтобы открыть Спец. возможности на ТВ."
         android:textColor="@color/status_warn"
         android:textSize="12sp"
         android:visibility="gone" />

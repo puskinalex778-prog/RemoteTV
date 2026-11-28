@@ -95,7 +95,7 @@ class RemoteFragment : Fragment() {
     }
 
     private fun ensureConnected(): Boolean {
-        if (!TvClient.isConnected()) {
+        if (!TvClient.isAnyRemoteConnected()) {
             Toast.makeText(requireContext(), "Сначала подключитесь к Android TV", Toast.LENGTH_SHORT).show()
             (activity as? MainActivity)?.openConnectDialog()
             return false

@@ -3,7 +3,7 @@
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="8dp"
-    android:background="@drawable/bg_button_focusable"
+    android:background="@drawable/bg_card"
     android:gravity="center_vertical"
     android:orientation="horizontal"
     android:padding="12dp">
@@ -33,29 +33,31 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <Button
+    <androidx.appcompat.widget.AppCompatButton
         android:id="@+id/btnOpenFile"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
+        android:layout_height="42dp"
         android:layout_marginStart="8dp"
         android:background="@drawable/bg_button_focusable"
         android:focusable="true"
-        android:paddingHorizontal="12dp"
+        android:paddingHorizontal="14dp"
         android:text="Открыть"
         android:textAllCaps="false"
         android:textColor="@color/accent_blue"
-        android:textSize="13sp" />
+        android:textSize="13sp"
+        android:textStyle="bold" />
 
-    <Button
+    <androidx.appcompat.widget.AppCompatButton
         android:id="@+id/btnDeleteFile"
         android:layout_width="wrap_content"
-        android:layout_height="40dp"
-        android:layout_marginStart="6dp"
+        android:layout_height="42dp"
+        android:layout_marginStart="8dp"
         android:background="@drawable/bg_button_focusable"
         android:focusable="true"
-        android:paddingHorizontal="12dp"
+        android:paddingHorizontal="14dp"
         android:text="Удалить"
         android:textAllCaps="false"
         android:textColor="@color/status_err"
-        android:textSize="13sp" />
+        android:textSize="13sp"
+        android:textStyle="bold" />
 </LinearLayout>

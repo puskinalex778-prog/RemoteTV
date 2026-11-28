@@ -53,10 +53,43 @@ class MainActivity : AppCompatActivity() {
 
         setupRecycler()
         setupButtons()
+        setupTvFocusAnimations()
         observeServiceState()
 
         // Start receiver server automatically when TV app opens
         TvBridgeService.start(this)
+
+        // Ensure TV remote immediately focuses an actionable button
+        binding.root.post {
+            if (TvRemoteAccessibilityService.instance == null) {
+                binding.btnOpenAccessibility.requestFocus()
+            } else {
+                binding.btnToggleServer.requestFocus()
+            }
+        }
+    }
+
+    private fun setupTvFocusAnimations() {
+        val buttons = listOf(
+            binding.btnToggleServer,
+            binding.btnRegenPin,
+            binding.btnTogglePin,
+            binding.btnToggleAutostart,
+            binding.btnOpenAccessibility,
+            binding.btnOpenOverlay,
+            binding.btnOpenIme,
+            binding.btnOpenInstall,
+            binding.btnRefreshFiles
+        )
+        for (btn in buttons) {
+            btn.setOnFocusChangeListener { v, hasFocus ->
+                v.animate()
+                    .scaleX(if (hasFocus) 1.05f else 1.0f)
+                    .scaleY(if (hasFocus) 1.05f else 1.0f)
+                    .setDuration(110L)
+                    .start()
+            }
+        }
     }
 
     override fun onResume() {

@@ -6,7 +6,9 @@ data class DiscoveredTv(
     val tcpPort: Int = 45891,
     val httpPort: Int = 45892,
     val pinRequired: Boolean = true,
-    val accessibilityEnabled: Boolean = false
+    val accessibilityEnabled: Boolean = false,
+    val hasCompanion: Boolean = true,
+    val hasNativeRemote: Boolean = false
 )
 
 data class TvFileItem(

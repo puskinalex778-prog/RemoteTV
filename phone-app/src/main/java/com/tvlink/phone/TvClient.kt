@@ -4,6 +4,8 @@ import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
 import android.net.Uri
+import android.net.nsd.NsdManager
+import android.net.nsd.NsdServiceInfo
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -11,6 +13,7 @@ import android.provider.OpenableColumns
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -41,6 +44,7 @@ import java.net.NetworkInterface
 import java.net.Socket
 import java.net.URLEncoder
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -74,6 +78,10 @@ object TvClient {
     private var currentTransferCall: Call? = null
     private val cancelTransferFlag = AtomicBoolean(false)
 
+    private val discoveredMap = ConcurrentHashMap<String, DiscoveredTv>()
+    private var nsdManager: NsdManager? = null
+    private var nsdListener: NsdManager.DiscoveryListener? = null
+
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
@@ -82,10 +90,34 @@ object TvClient {
 
     fun isConnected(): Boolean = _connectionStatus.value is ConnectionStatus.Connected
 
-    fun scanForTvs() {
+    fun isAnyRemoteConnected(): Boolean =
+        AtvRemoteV2Client.isConnected() || _connectionStatus.value is ConnectionStatus.Connected
+
+    fun currentTargetIp(): String? {
+        val c = _connectionStatus.value
+        if (c is ConnectionStatus.Connected) return c.ip
+        if (c is ConnectionStatus.Connecting) return c.ip
+        val n = AtvRemoteV2Client.state.value
+        return when (n) {
+            is NativeRemoteState.Connected -> n.ip
+            is NativeRemoteState.NeedsPairing -> n.ip
+            is NativeRemoteState.PairingCodeShown -> n.ip
+            is NativeRemoteState.Connecting -> n.ip
+            else -> null
+        }
+    }
+
+    fun scanForTvs(context: Context? = null) {
+        discoveredMap.clear()
+        _discoveredTvs.value = emptyList()
+
+        // 1. Start mDNS scan for native Android TV Remote Service (_androidtvremote2._tcp.)
+        if (context != null) {
+            startNsdDiscovery(context.applicationContext)
+        }
+
+        // 2. UDP broadcast scan for RemoteTV-TV companion app
         scope.launch {
-            val found = LinkedHashMap<String, DiscoveredTv>()
-            _discoveredTvs.value = emptyList()
             var sock: DatagramSocket? = null
             try {
                 sock = DatagramSocket().apply {
@@ -101,8 +133,7 @@ object TvClient {
                     }
                 }
 
-                // Also bind a temporary listener to receive TV periodic beacons
-                val deadline = System.currentTimeMillis() + 2600L
+                val deadline = System.currentTimeMillis() + 3000L
                 val buf = ByteArray(2048)
                 while (System.currentTimeMillis() < deadline) {
                     try {
@@ -111,11 +142,9 @@ object TvClient {
                         val raw = String(packet.data, 0, packet.length, Charsets.UTF_8).trim()
                         val tv = parseBeacon(raw, packet.address?.hostAddress)
                         if (tv != null) {
-                            found[tv.ip] = tv
-                            _discoveredTvs.value = found.values.toList()
+                            mergeDiscovered(tv)
                         }
                     } catch (_: Exception) {
-                        // Resend probe halfway through
                         for (bcast in broadcasts) {
                             try {
                                 sock.send(DatagramPacket(probe, probe.size, bcast, UDP_DISCOVERY_PORT))
@@ -134,6 +163,84 @@ object TvClient {
         }
     }
 
+    private fun mergeDiscovered(incoming: DiscoveredTv) {
+        val existing = discoveredMap[incoming.ip]
+        val merged = if (existing != null) {
+            DiscoveredTv(
+                name = if (incoming.hasCompanion) incoming.name else existing.name,
+                ip = incoming.ip,
+                tcpPort = if (incoming.hasCompanion) incoming.tcpPort else existing.tcpPort,
+                httpPort = if (incoming.hasCompanion) incoming.httpPort else existing.httpPort,
+                pinRequired = if (incoming.hasCompanion) incoming.pinRequired else existing.pinRequired,
+                accessibilityEnabled = existing.accessibilityEnabled || incoming.accessibilityEnabled,
+                hasCompanion = existing.hasCompanion || incoming.hasCompanion,
+                hasNativeRemote = existing.hasNativeRemote || incoming.hasNativeRemote
+            )
+        } else {
+            incoming
+        }
+        discoveredMap[incoming.ip] = merged
+        _discoveredTvs.value = discoveredMap.values.sortedBy { it.name.lowercase(Locale.getDefault()) }
+    }
+
+    private fun startNsdDiscovery(context: Context) {
+        stopNsdDiscovery()
+        try {
+            val mgr = context.getSystemService(Context.NSD_SERVICE) as? NsdManager ?: return
+            nsdManager = mgr
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onStartDiscoveryFailed(serviceType: String?, errorCode: Int) {}
+                override fun onStopDiscoveryFailed(serviceType: String?, errorCode: Int) {}
+                override fun onDiscoveryStarted(serviceType: String?) {}
+                override fun onDiscoveryStopped(serviceType: String?) {}
+                override fun onServiceLost(serviceInfo: NsdServiceInfo?) {}
+                override fun onServiceFound(serviceInfo: NsdServiceInfo) {
+                    try {
+                        @Suppress("DEPRECATION")
+                        mgr.resolveService(serviceInfo, object : NsdManager.ResolveListener {
+                            override fun onResolveFailed(si: NsdServiceInfo?, errorCode: Int) {}
+                            override fun onServiceResolved(resolved: NsdServiceInfo) {
+                                @Suppress("DEPRECATION")
+                                val host = resolved.host?.hostAddress ?: return
+                                if (host.contains(':')) return // skip IPv6
+                                val tvName = resolved.serviceName?.ifBlank { "Android TV" } ?: "Android TV"
+                                mergeDiscovered(
+                                    DiscoveredTv(
+                                        name = tvName,
+                                        ip = host,
+                                        pinRequired = false,
+                                        hasCompanion = false,
+                                        hasNativeRemote = true
+                                    )
+                                )
+                            }
+                        })
+                    } catch (_: Exception) {
+                    }
+                }
+            }
+            nsdListener = listener
+            mgr.discoverServices("_androidtvremote2._tcp.", NsdManager.PROTOCOL_DNS_SD, listener)
+            scope.launch {
+                delay(6000L)
+                stopNsdDiscovery()
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    fun stopNsdDiscovery() {
+        val mgr = nsdManager
+        val listener = nsdListener
+        nsdListener = null
+        if (mgr != null && listener != null) {
+            try {
+                mgr.stopServiceDiscovery(listener)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     private fun parseBeacon(raw: String, fallbackIp: String?): DiscoveredTv? {
         return try {
             val obj = JSONObject(raw)
@@ -146,7 +253,9 @@ object TvClient {
                 tcpPort = obj.optInt("tcpPort", DEFAULT_TCP_PORT),
                 httpPort = obj.optInt("httpPort", DEFAULT_HTTP_PORT),
                 pinRequired = obj.optBoolean("pinRequired", true),
-                accessibilityEnabled = obj.optBoolean("accessibilityEnabled", false)
+                accessibilityEnabled = obj.optBoolean("accessibilityEnabled", false),
+                hasCompanion = true,
+                hasNativeRemote = false
             )
         } catch (_: Exception) {
             null
@@ -175,11 +284,22 @@ object TvClient {
         return result.toList()
     }
 
-    fun connect(context: Context, ip: String, pin: String, tcpPort: Int = DEFAULT_TCP_PORT) {
+    fun connect(
+        context: Context,
+        ip: String,
+        pin: String,
+        tcpPort: Int = DEFAULT_TCP_PORT,
+        alsoConnectNative: Boolean = true
+    ) {
         val cleanIp = ip.trim()
         if (cleanIp.isBlank()) return
 
-        disconnect()
+        disconnectCompanionOnly()
+        if (alsoConnectNative) {
+            AtvRemoteV2Client.connect(context.applicationContext, cleanIp)
+        }
+        PhonePrefs.saveConnection(context.applicationContext, cleanIp, pin.trim())
+
         _connectionStatus.value = ConnectionStatus.Connecting(cleanIp)
         activeConnectionFlag.set(true)
 
@@ -189,13 +309,12 @@ object TvClient {
                 socket = Socket()
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
-                socket.connect(InetSocketAddress(cleanIp, tcpPort), 5000)
+                socket.connect(InetSocketAddress(cleanIp, tcpPort), 4000)
                 controlSocket = socket
 
                 val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
                 val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
 
-                // Send AUTH handshake
                 val deviceName = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
                 val auth = JSONObject().apply {
                     put("cmd", "AUTH")
@@ -206,7 +325,6 @@ object TvClient {
                 writer.write("\n")
                 writer.flush()
 
-                // Writer loop
                 val writerThread = Thread {
                     try {
                         while (activeConnectionFlag.get() && !socket.isClosed) {
@@ -216,7 +334,6 @@ object TvClient {
                                 writer.write("\n")
                                 writer.flush()
                             } else {
-                                // Keep-alive ping
                                 writer.write("""{"cmd":"PING"}""")
                                 writer.write("\n")
                                 writer.flush()
@@ -234,7 +351,6 @@ object TvClient {
                     start()
                 }
 
-                // Reader loop
                 while (activeConnectionFlag.get() && !socket.isClosed) {
                     val line = reader.readLine() ?: break
                     if (line.isBlank()) continue
@@ -262,7 +378,7 @@ object TvClient {
                         "AUTH_FAIL" -> {
                             val reason = obj.optString("reason", "AUTH_FAIL")
                             val msg = if (reason == "WRONG_PIN") {
-                                "Неверный PIN-код. Проверьте PIN на экране Android TV."
+                                "Неверный 4-значный PIN от RemoteTV-TV (проверьте экран ТВ)"
                             } else {
                                 "Ошибка авторизации ($reason)"
                             }
@@ -295,9 +411,16 @@ object TvClient {
                 writerThread.interrupt()
             } catch (e: Exception) {
                 if (activeConnectionFlag.get()) {
-                    _connectionStatus.value = ConnectionStatus.Error(
-                        "Нет связи с $cleanIp: ${e.localizedMessage ?: "проверьте Wi-Fi и TV-Link ТВ"}"
-                    )
+                    if (AtvRemoteV2Client.isConnected() ||
+                        AtvRemoteV2Client.state.value is NativeRemoteState.NeedsPairing
+                    ) {
+                        // Native Android TV Remote is available even if companion app isn't open
+                        _connectionStatus.value = ConnectionStatus.Disconnected
+                    } else {
+                        _connectionStatus.value = ConnectionStatus.Error(
+                            "Нет связи с $cleanIp: ${e.localizedMessage ?: "проверьте Wi-Fi"}"
+                        )
+                    }
                 }
             } finally {
                 try {
@@ -318,7 +441,7 @@ object TvClient {
         }
     }
 
-    fun disconnect() {
+    private fun disconnectCompanionOnly() {
         activeConnectionFlag.set(false)
         outgoingQueue.clear()
         try {
@@ -329,12 +452,22 @@ object TvClient {
         _connectionStatus.value = ConnectionStatus.Disconnected
     }
 
+    fun disconnect() {
+        disconnectCompanionOnly()
+        AtvRemoteV2Client.disconnect()
+    }
+
     private fun enqueue(json: JSONObject) {
         if (!activeConnectionFlag.get()) return
         outgoingQueue.offer(json.toString())
     }
 
     fun sendKey(key: String) {
+        // Prefer official Google Android TV Remote v2 (hardware-level keys in ALL apps, zero permissions!)
+        if (AtvRemoteV2Client.isConnected() && AtvRemoteV2Client.sendKey(key)) {
+            return
+        }
+        // Fallback to RemoteTV-TV companion service
         enqueue(JSONObject().apply {
             put("cmd", "KEY")
             put("key", key)
@@ -342,24 +475,48 @@ object TvClient {
     }
 
     fun sendText(text: String, mode: String = "APPEND", submit: Boolean = false) {
-        enqueue(JSONObject().apply {
-            put("cmd", "TEXT_INPUT")
-            put("text", text)
-            put("mode", mode)
-            put("submit", submit)
-        })
+        val companionAcc = (_connectionStatus.value as? ConnectionStatus.Connected)?.accessibilityEnabled == true
+        // Prefer Google TV Remote v2 native IME for standard text input
+        if (AtvRemoteV2Client.isConnected() && !mode.equals("REPLACE", ignoreCase = true)) {
+            AtvRemoteV2Client.sendText(text, submit = submit)
+            return
+        }
+        if (companionAcc || isConnected()) {
+            enqueue(JSONObject().apply {
+                put("cmd", "TEXT_INPUT")
+                put("text", text)
+                put("mode", mode)
+                put("submit", submit)
+            })
+        } else if (AtvRemoteV2Client.isConnected()) {
+            AtvRemoteV2Client.sendText(text, submit = submit)
+        }
     }
 
     fun setTvClipboard(text: String, paste: Boolean) {
-        enqueue(JSONObject().apply {
-            put("cmd", "CLIPBOARD_SET")
-            put("text", text)
-            put("paste", paste)
-        })
+        val companion = _connectionStatus.value as? ConnectionStatus.Connected
+        if (companion != null) {
+            // Set real Android TV clipboard via companion; if native remote handles paste without Accessibility, don't double-paste
+            val letCompanionPaste = paste && (companion.accessibilityEnabled || companion.imeEnabled || !AtvRemoteV2Client.isConnected())
+            enqueue(JSONObject().apply {
+                put("cmd", "CLIPBOARD_SET")
+                put("text", text)
+                put("paste", letCompanionPaste)
+            })
+            if (paste && !letCompanionPaste && AtvRemoteV2Client.isConnected()) {
+                AtvRemoteV2Client.sendText(text, submit = false)
+            }
+        } else if (paste && AtvRemoteV2Client.isConnected()) {
+            AtvRemoteV2Client.sendText(text, submit = false)
+        }
     }
 
     fun requestTvClipboard() {
         enqueue(JSONObject().put("cmd", "CLIPBOARD_GET"))
+    }
+
+    fun openAccessibilitySettingsOnTv() {
+        enqueue(JSONObject().put("cmd", "OPEN_ACC_SETTINGS"))
     }
 
     fun moveMouse(dx: Float, dy: Float) {
@@ -417,7 +574,7 @@ object TvClient {
     }
 
     suspend fun fetchRemoteFiles(): Result<List<TvFileItem>> = withContext(Dispatchers.IO) {
-        val conn = connectedInfo() ?: return@withContext Result.failure(IllegalStateException("Не подключено к ТВ"))
+        val conn = connectedInfo() ?: return@withContext Result.failure(IllegalStateException("Откройте RemoteTV-TV на телевизоре для передачи файлов"))
         try {
             val req = Request.Builder()
                 .url("http://${conn.ip}:${conn.httpPort}/api/files")
@@ -452,7 +609,7 @@ object TvClient {
     }
 
     suspend fun uploadFileFromUri(context: Context, uri: Uri): Result<String> = withContext(Dispatchers.IO) {
-        val conn = connectedInfo() ?: return@withContext Result.failure(IllegalStateException("Не подключено к ТВ"))
+        val conn = connectedInfo() ?: return@withContext Result.failure(IllegalStateException("Откройте RemoteTV-TV на телевизоре"))
         cancelTransferFlag.set(false)
 
         val (fileName, fileSize) = queryUriMeta(context, uri)
@@ -532,7 +689,7 @@ object TvClient {
     }
 
     suspend fun downloadFileToPhone(context: Context, fileItem: TvFileItem): Result<String> = withContext(Dispatchers.IO) {
-        val conn = connectedInfo() ?: return@withContext Result.failure(IllegalStateException("Не подключено к ТВ"))
+        val conn = connectedInfo() ?: return@withContext Result.failure(IllegalStateException("Откройте RemoteTV-TV на телевизоре"))
         cancelTransferFlag.set(false)
 
         _transferProgress.value = TransferProgress(

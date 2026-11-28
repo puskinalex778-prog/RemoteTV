@@ -27,7 +27,7 @@
             android:textColorHint="@color/text_secondary"
             android:textSize="14sp" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnRefreshApps"
             android:layout_width="wrap_content"
             android:layout_height="42dp"

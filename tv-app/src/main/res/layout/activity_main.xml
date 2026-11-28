@@ -8,6 +8,8 @@
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:clipChildren="false"
+        android:clipToPadding="false"
         android:orientation="vertical"
         android:padding="24dp">
 
@@ -28,7 +30,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="TV-Link ТВ — Приёмник управления"
+                    android:text="RemoteTV — Приёмник для Android TV"
                     android:textColor="@color/text_primary"
                     android:textSize="24sp"
                     android:textStyle="bold" />
@@ -38,7 +40,7 @@
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Подключитесь со смартфона через TV-Link Пульт по Wi-Fi"
+                    android:text="Передача файлов, буфер обмена, запуск приложений и мышь по Wi-Fi"
                     android:textColor="@color/text_secondary"
                     android:textSize="14sp" />
             </LinearLayout>
@@ -61,6 +63,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@drawable/bg_card"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:orientation="vertical"
             android:padding="18dp">
 
@@ -145,48 +149,54 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="14dp"
+                android:clipChildren="false"
+                android:clipToPadding="false"
                 android:orientation="horizontal">
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnToggleServer"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_marginEnd="8dp"
+                    android:layout_marginEnd="10dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
+                    android:focusableInTouchMode="false"
                     android:text="Остановить сервер"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnRegenPin"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_marginEnd="8dp"
+                    android:layout_marginEnd="10dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
                     android:text="Сменить PIN"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnTogglePin"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
-                    android:layout_marginEnd="8dp"
+                    android:layout_marginEnd="10dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
                     android:text="PIN: Вкл"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnToggleAutostart"
                     android:layout_width="0dp"
                     android:layout_height="48dp"
@@ -195,8 +205,9 @@
                     android:focusable="true"
                     android:text="Автозапуск: Вкл"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="14sp" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
 
@@ -206,13 +217,15 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
             android:background="@drawable/bg_card"
+            android:clipChildren="false"
+            android:clipToPadding="false"
             android:orientation="vertical"
             android:padding="18dp">
 
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="НАСТРОЙКА РАЗРЕШЕНИЙ НА ANDROID TV (ОДИН РАЗ)"
+                android:text="ДОПОЛНИТЕЛЬНЫЕ РАЗРЕШЕНИЯ (ДЛЯ МЫШИ, БУФЕРА И APK)"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp"
                 android:textStyle="bold" />
@@ -235,7 +248,7 @@
                         android:id="@+id/tvPermAccessibility"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="⚠ 1. Служба управления (Спец. возможности) — ОБЯЗАТЕЛЬНО"
+                        android:text="⚠ 1. Служба управления (Спец. возможности)"
                         android:textColor="@color/status_warn"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -243,22 +256,23 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Нужно для кнопок пульта (Назад, Домой, D-Pad), мыши, ввода текста и вставки"
+                        android:text="Нужно для курсора мыши, вставки из буфера и запасного режима пульта"
                         android:textColor="@color/text_secondary"
                         android:textSize="13sp" />
                 </LinearLayout>
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnOpenAccessibility"
-                    android:layout_width="wrap_content"
-                    android:layout_height="44dp"
+                    android:layout_width="150dp"
+                    android:layout_height="46dp"
                     android:layout_marginStart="12dp"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
-                    android:paddingHorizontal="16dp"
                     android:text="Включить"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- Overlay row -->
@@ -292,17 +306,18 @@
                         android:textSize="13sp" />
                 </LinearLayout>
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnOpenOverlay"
-                    android:layout_width="wrap_content"
-                    android:layout_height="44dp"
+                    android:layout_width="150dp"
+                    android:layout_height="46dp"
                     android:layout_marginStart="12dp"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
-                    android:paddingHorizontal="16dp"
                     android:text="Разрешить"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- IME row -->
@@ -323,7 +338,7 @@
                         android:id="@+id/tvPermIme"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="○ 3. Клавиатура TV-Link (опционально для браузеров/WebView)"
+                        android:text="○ 3. Клавиатура TV-Link (опционально)"
                         android:textColor="@color/text_secondary"
                         android:textSize="15sp"
                         android:textStyle="bold" />
@@ -336,17 +351,18 @@
                         android:textSize="13sp" />
                 </LinearLayout>
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnOpenIme"
-                    android:layout_width="wrap_content"
-                    android:layout_height="44dp"
+                    android:layout_width="150dp"
+                    android:layout_height="46dp"
                     android:layout_marginStart="12dp"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
-                    android:paddingHorizontal="16dp"
                     android:text="Клавиатуры"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <!-- Install APK permission row -->
@@ -380,17 +396,18 @@
                         android:textSize="13sp" />
                 </LinearLayout>
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnOpenInstall"
-                    android:layout_width="wrap_content"
-                    android:layout_height="44dp"
+                    android:layout_width="150dp"
+                    android:layout_height="46dp"
                     android:layout_marginStart="12dp"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
-                    android:paddingHorizontal="16dp"
                     android:text="Настроить"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
             </LinearLayout>
         </LinearLayout>
 
@@ -419,17 +436,17 @@
                     android:textSize="12sp"
                     android:textStyle="bold" />
 
-                <Button
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnRefreshFiles"
-                    android:layout_width="wrap_content"
-                    android:layout_height="40dp"
+                    android:layout_width="150dp"
+                    android:layout_height="42dp"
                     android:background="@drawable/bg_button_focusable"
                     android:focusable="true"
-                    android:paddingHorizontal="14dp"
                     android:text="Обновить"
                     android:textAllCaps="false"
-                    android:textColor="@color/text_primary"
-                    android:textSize="13sp" />
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
             </LinearLayout>
 
             <TextView

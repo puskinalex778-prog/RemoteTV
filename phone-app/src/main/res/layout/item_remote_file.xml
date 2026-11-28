@@ -31,7 +31,7 @@
         android:layout_marginTop="8dp"
         android:orientation="horizontal">
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnDownloadToPhone"
             android:layout_width="0dp"
             android:layout_height="36dp"
@@ -43,7 +43,7 @@
             android:textColor="@color/accent_blue"
             android:textSize="12sp" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnOpenOnTv"
             android:layout_width="0dp"
             android:layout_height="36dp"
@@ -55,7 +55,7 @@
             android:textColor="@color/status_ok"
             android:textSize="12sp" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnDeleteOnTv"
             android:layout_width="0dp"
             android:layout_height="36dp"

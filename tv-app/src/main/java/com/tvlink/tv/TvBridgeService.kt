@@ -449,6 +449,18 @@ class TvBridgeService : Service() {
                             mainHandler.post { FileStorageHelper.openFileOnTv(applicationContext, name) }
                         }
                     }
+                    "OPEN_ACC_SETTINGS" -> {
+                        mainHandler.post {
+                            try {
+                                val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
+                                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                }
+                                startActivity(intent)
+                                postLog("Открыты Спец. возможности на ТВ")
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {

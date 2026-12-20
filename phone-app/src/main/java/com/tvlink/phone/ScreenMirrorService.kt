@@ -354,7 +354,8 @@ class ScreenMirrorService : Service() {
     }
 
     private fun stopMirroringAndSelf() {
-        val wasMirroring = _isMirroring.getAndSet(false)
+        val wasMirroring = _isMirroring.value
+        _isMirroring.value = false
         if (wasMirroring && TvClient.isConnected()) {
             TvClient.sendCastStop()
         }

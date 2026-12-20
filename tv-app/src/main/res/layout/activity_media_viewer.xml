@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="#000000">
+
+    <!-- Fullscreen SurfaceView for live Screen Mirroring (ultra-low latency) -->
+    <SurfaceView
+        android:id="@+id/surfaceMirror"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
+    <!-- Fullscreen ImageView for Cast Photos / Slideshow -->
+    <ImageView
+        android:id="@+id/ivCastPhoto"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:contentDescription="Фото со смартфона"
+        android:scaleType="fitCenter"
+        android:visibility="gone" />
+
+    <!-- Fullscreen VideoView for Streaming Videos from Phone -->
+    <VideoView
+        android:id="@+id/videoCastPlayer"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+
+    <!-- Loading Indicator -->
+    <ProgressBar
+        android:id="@+id/pbCastLoading"
+        android:layout_width="56dp"
+        android:layout_height="56dp"
+        android:layout_gravity="center"
+        android:visibility="gone" />
+
+    <!-- Auto-hiding HUD Top Bar -->
+    <LinearLayout
+        android:id="@+id/hudTopBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:background="#AA000000"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="12dp">
+
+        <TextView
+            android:id="@+id/tvCastTitle"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:singleLine="true"
+            android:text="Трансляция со смартфона"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tvCastStatus"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Назад — выход"
+            android:textColor="#38BDF8"
+            android:textSize="13sp" />
+    </LinearLayout>
+</FrameLayout>

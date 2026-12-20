@@ -249,6 +249,17 @@ class MainActivity : AppCompatActivity() {
 
         val autoStart = TvPrefs.isAutoStartEnabled(this)
         binding.btnToggleAutostart.text = if (autoStart) "Автозапуск: Вкл" else "Автозапуск: Выкл"
+
+        val primaryIp = net.primaryIp
+        if (!primaryIp.isNullOrBlank()) {
+            val pinParam = if (pinEnabled) "&pin=$pin" else ""
+            val qrPayload = "${com.tvlink.shared.TvLinkProtocol.QR_SCHEME}?ip=$primaryIp&port=${TvPrefs.TCP_CONTROL_PORT}$pinParam"
+            val qrBmp = QrCodeHelper.generateQrBitmap(qrPayload, 260)
+            binding.ivQrConnect.setImageBitmap(qrBmp)
+            binding.ivQrConnect.visibility = View.VISIBLE
+        } else {
+            binding.ivQrConnect.visibility = View.INVISIBLE
+        }
     }
 
     private fun refreshPermissionStatuses() {

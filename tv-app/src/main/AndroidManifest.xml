@@ -51,6 +51,13 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".MediaViewerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.TvLinkTv" />
+
         <service
             android:name=".TvBridgeService"
             android:enabled="true"

@@ -461,6 +461,27 @@ class TvBridgeService : Service() {
                             }
                         }
                     }
+                    "CAST_MEDIA" -> {
+                        val type = msg.optString("type", "")
+                        val url = msg.optString("url", "")
+                        val title = msg.optString("title", "Трансляция со смартфона")
+                        val mime = msg.optString("mime", "")
+                        if (type.isNotBlank() && url.isNotBlank()) {
+                            postLog("Трансляция ($type): $title")
+                            mainHandler.post {
+                                MediaViewerActivity.launch(applicationContext, type, url, title, mime)
+                            }
+                        }
+                    }
+                    "CAST_STOP" -> {
+                        postLog("Остановка трансляции со смартфона")
+                        mainHandler.post {
+                            val stopIntent = Intent(MediaViewerActivity.ACTION_STOP_CAST).apply {
+                                setPackage(packageName)
+                            }
+                            sendBroadcast(stopIntent)
+                        }
+                    }
                 }
             }
         } catch (_: Exception) {

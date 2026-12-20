@@ -1,7 +1,12 @@
 package com.tvlink.phone
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Bundle
+import android.provider.Settings
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -27,11 +32,48 @@ class FilesFragment : Fragment() {
 
     private lateinit var filesAdapter: RemoteFilesAdapter
 
+    private var slideshowUris: List<Uri> = emptyList()
+    private var slideshowIndex: Int = 0
+
     private val pickFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris: List<Uri> ->
         if (uris.isNotEmpty()) {
             uploadUris(uris)
+        }
+    }
+
+    private val pickPhotosCastLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            slideshowUris = uris
+            slideshowIndex = 0
+            showCurrentSlideshowPhoto()
+        }
+    }
+
+    private val pickVideoCastLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            castVideoToTv(uri)
+        }
+    }
+
+    private val screenCaptureLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == Activity.RESULT_OK && result.data != null) {
+            val quality = PhonePrefs.getMirrorQuality(requireContext())
+            ScreenMirrorService.start(requireContext(), result.resultCode, result.data!!, quality)
+            Toast.makeText(
+                requireContext(),
+                "Трансляция экрана запущена! Можно сворачивать приложение и запускать игры.",
+                Toast.LENGTH_LONG
+            ).show()
+        } else {
+            Toast.makeText(requireContext(), "Доступ к захвату экрана не выдан", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -55,6 +97,90 @@ class FilesFragment : Fragment() {
         binding.rvRemoteFiles.layoutManager = LinearLayoutManager(requireContext())
         binding.rvRemoteFiles.adapter = filesAdapter
 
+        updateQualityLabel()
+
+        binding.btnScreenMirror.setOnClickListener {
+            if (ScreenMirrorService.isMirroring.value) {
+                ScreenMirrorService.stop(requireContext())
+                Toast.makeText(requireContext(), "Трансляция экрана остановлена", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!ensureConnected()) return@setOnClickListener
+            val phoneIp = TvClient.getLocalWifiIp()
+            if (phoneIp.isNullOrBlank()) {
+                Toast.makeText(requireContext(), "Нет Wi-Fi подключения для трансляции", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            try {
+                val mpm = requireContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+            } catch (e: Exception) {
+                Toast.makeText(
+                    requireContext(),
+                    "Система не разрешила захват экрана: ${e.localizedMessage}",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+        }
+
+        binding.btnMirrorQuality.setOnClickListener {
+            val next = (PhonePrefs.getMirrorQuality(requireContext()) + 1) % 3
+            PhonePrefs.setMirrorQuality(requireContext(), next)
+            updateQualityLabel()
+        }
+
+        binding.btnSystemCast.setOnClickListener {
+            try {
+                startActivity(Intent(Settings.ACTION_CAST_SETTINGS))
+            } catch (_: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))
+                } catch (_: Exception) {
+                    Toast.makeText(
+                        requireContext(),
+                        "Откройте «Беспроводная проекция / Smart View» в шторке телефона",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+
+        binding.btnCastPhoto.setOnClickListener {
+            if (!ensureConnected()) return@setOnClickListener
+            pickPhotosCastLauncher.launch(arrayOf("image/*"))
+        }
+
+        binding.btnCastVideo.setOnClickListener {
+            if (!ensureConnected()) return@setOnClickListener
+            pickVideoCastLauncher.launch(arrayOf("video/*"))
+        }
+
+        binding.btnPhotoPrev.setOnClickListener {
+            if (slideshowUris.isNotEmpty()) {
+                slideshowIndex = (slideshowIndex - 1 + slideshowUris.size) % slideshowUris.size
+                showCurrentSlideshowPhoto()
+            }
+        }
+
+        binding.btnPhotoNext.setOnClickListener {
+            if (slideshowUris.isNotEmpty()) {
+                slideshowIndex = (slideshowIndex + 1) % slideshowUris.size
+                showCurrentSlideshowPhoto()
+            }
+        }
+
+        binding.btnStopCast.setOnClickListener {
+            if (ScreenMirrorService.isMirroring.value) {
+                ScreenMirrorService.stop(requireContext())
+            }
+            TvClient.sendCastStop()
+            PhoneTransferService.stop(requireContext())
+            slideshowUris = emptyList()
+            binding.layoutSlideshowControls.visibility = View.GONE
+            binding.btnStopCast.visibility = View.GONE
+            Toast.makeText(requireContext(), "Показ на ТВ остановлен", Toast.LENGTH_SHORT).show()
+        }
+
         binding.btnPickAndSend.setOnClickListener {
             if (!ensureConnected()) return@setOnClickListener
             pickFilesLauncher.launch(arrayOf("*/*"))
@@ -70,6 +196,19 @@ class FilesFragment : Fragment() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    ScreenMirrorService.isMirroring.collect { active ->
+                        if (active) {
+                            binding.btnScreenMirror.text = "⏹ Остановить трансляцию экрана"
+                            binding.btnStopCast.visibility = View.VISIBLE
+                        } else {
+                            binding.btnScreenMirror.text = "📱 Транслировать экран телефона на ТВ"
+                            if (slideshowUris.isEmpty()) {
+                                binding.btnStopCast.visibility = View.GONE
+                            }
+                        }
+                    }
+                }
                 launch {
                     TvClient.transferProgress.collect { p ->
                         binding.layoutTransferProgress.visibility = if (p.active) View.VISIBLE else View.GONE
@@ -102,7 +241,7 @@ class FilesFragment : Fragment() {
                         } else {
                             filesAdapter.submit(emptyList())
                             binding.tvRemoteFilesEmpty.visibility = View.VISIBLE
-                            binding.tvRemoteFilesEmpty.text = "Подключитесь к Android TV, чтобы передавать и скачивать файлы."
+                            binding.tvRemoteFilesEmpty.text = "Подключитесь к RemoteTV-TV, чтобы передавать файлы и транслировать экран."
                         }
                     }
                 }
@@ -110,19 +249,72 @@ class FilesFragment : Fragment() {
         }
     }
 
+    private fun updateQualityLabel() {
+        val label = when (PhonePrefs.getMirrorQuality(requireContext())) {
+            0 -> "Качество: 480p (Игры)"
+            2 -> "Качество: 1080p (HD)"
+            else -> "Качество: 720p"
+        }
+        binding.btnMirrorQuality.text = label
+    }
+
+    private fun showCurrentSlideshowPhoto() {
+        if (!ensureConnected() || slideshowUris.isEmpty()) return
+        val phoneIp = TvClient.getLocalWifiIp()
+        if (phoneIp.isNullOrBlank()) {
+            Toast.makeText(requireContext(), "Не найден локальный Wi-Fi IP телефона", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val uri = slideshowUris[slideshowIndex]
+        val (name, mime, _) = PhoneMediaServer.setMediaToServe(requireContext(), uri, "image/jpeg")
+        PhoneTransferService.start(requireContext(), "Показ фото на ТВ: $name")
+        val url = PhoneMediaServer.buildMediaUrl(phoneIp)
+        TvClient.sendCastMedia("image", url, name, mime)
+
+        binding.btnStopCast.visibility = View.VISIBLE
+        if (slideshowUris.size > 1) {
+            binding.layoutSlideshowControls.visibility = View.VISIBLE
+            binding.tvPhotoIndex.text = "Фото ${slideshowIndex + 1} / ${slideshowUris.size}"
+        } else {
+            binding.layoutSlideshowControls.visibility = View.GONE
+        }
+        Toast.makeText(requireContext(), "Фото открыто на ТВ: $name", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun castVideoToTv(uri: Uri) {
+        if (!ensureConnected()) return
+        val phoneIp = TvClient.getLocalWifiIp()
+        if (phoneIp.isNullOrBlank()) {
+            Toast.makeText(requireContext(), "Не найден локальный Wi-Fi IP телефона", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val (name, mime, _) = PhoneMediaServer.setMediaToServe(requireContext(), uri, "video/mp4")
+        PhoneTransferService.start(requireContext(), "Воспроизведение видео на ТВ: $name")
+        val url = PhoneMediaServer.buildMediaUrl(phoneIp)
+        TvClient.sendCastMedia("video", url, name, mime)
+        binding.layoutSlideshowControls.visibility = View.GONE
+        binding.btnStopCast.visibility = View.VISIBLE
+        Toast.makeText(requireContext(), "Видео запущено на ТВ по Wi-Fi (без копирования)", Toast.LENGTH_LONG).show()
+    }
+
     fun uploadUris(uris: List<Uri>) {
         if (!ensureConnected()) return
         viewLifecycleOwner.lifecycleScope.launch {
+            PhoneTransferService.start(requireContext(), "Отправка файлов на ТВ (${uris.size})...")
             var okCount = 0
-            for (uri in uris) {
-                val res = TvClient.uploadFileFromUri(requireContext(), uri)
-                if (res.isSuccess) {
-                    okCount++
-                } else {
-                    val err = res.exceptionOrNull()?.message ?: "Ошибка"
-                    Toast.makeText(requireContext(), "Ошибка отправки: $err", Toast.LENGTH_LONG).show()
-                    break
+            try {
+                for (uri in uris) {
+                    val res = TvClient.uploadFileFromUri(requireContext(), uri)
+                    if (res.isSuccess) {
+                        okCount++
+                    } else {
+                        val err = res.exceptionOrNull()?.message ?: "Ошибка"
+                        Toast.makeText(requireContext(), "Ошибка отправки: $err", Toast.LENGTH_LONG).show()
+                        break
+                    }
                 }
+            } finally {
+                PhoneTransferService.stop(requireContext())
             }
             if (okCount > 0) {
                 Toast.makeText(
@@ -160,7 +352,12 @@ class FilesFragment : Fragment() {
     private fun downloadFile(item: TvFileItem) {
         if (!ensureConnected()) return
         viewLifecycleOwner.lifecycleScope.launch {
-            val res = TvClient.downloadFileToPhone(requireContext(), item)
+            PhoneTransferService.start(requireContext(), "Скачивание с ТВ: ${item.name}")
+            val res = try {
+                TvClient.downloadFileToPhone(requireContext(), item)
+            } finally {
+                PhoneTransferService.stop(requireContext())
+            }
             if (res.isSuccess) {
                 Toast.makeText(
                     requireContext(),
@@ -204,7 +401,7 @@ class FilesFragment : Fragment() {
 
     private fun ensureConnected(): Boolean {
         if (!TvClient.isConnected()) {
-            Toast.makeText(requireContext(), "Сначала подключитесь к Android TV", Toast.LENGTH_SHORT).show()
+            Toast.makeText(requireContext(), "Сначала подключитесь к RemoteTV-TV на телевизоре", Toast.LENGTH_SHORT).show()
             (activity as? MainActivity)?.openConnectDialog()
             return false
         }

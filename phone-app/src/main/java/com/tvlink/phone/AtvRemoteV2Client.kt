@@ -2,6 +2,7 @@ package com.tvlink.phone
 
 import android.content.Context
 import android.os.Build
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -9,6 +10,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.math.BigInteger
@@ -21,6 +23,7 @@ import java.util.Locale
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLSocket
 
 sealed class NativeRemoteState {
@@ -29,13 +32,14 @@ sealed class NativeRemoteState {
     data class NeedsPairing(val ip: String) : NativeRemoteState()
     data class PairingCodeShown(val ip: String) : NativeRemoteState()
     data class Connected(val ip: String, val tvModel: String) : NativeRemoteState()
+    data class Disconnected(val ip: String) : NativeRemoteState()
     data class Unavailable(val ip: String, val reason: String) : NativeRemoteState()
 }
 
 /**
  * Full implementation of Google Android TV Remote Protocol v2:
  * - Pairing over mTLS on TCP port 6467 (Polo protobuf + SHA-256 secret with 6-hex-char PIN shown on TV)
- * - Remote Control over mTLS on TCP port 6466 (RemoteMessage protobuf: hardware keycodes + IME text)
+ * - Remote Control over mTLS on TCP port 6466 (RemoteMessage protobuf: hardware keycodes + IME text + Voice)
  */
 object AtvRemoteV2Client {
 
@@ -45,11 +49,12 @@ object AtvRemoteV2Client {
     private const val FEATURE_PING = 1
     private const val FEATURE_KEY = 2
     private const val FEATURE_IME = 4
+    private const val FEATURE_VOICE = 8
     private const val FEATURE_POWER = 32
     private const val FEATURE_VOLUME = 64
     private const val FEATURE_APP_LINK = 512
     private const val DESIRED_FEATURES =
-        FEATURE_PING or FEATURE_KEY or FEATURE_IME or FEATURE_POWER or FEATURE_VOLUME or FEATURE_APP_LINK
+        FEATURE_PING or FEATURE_KEY or FEATURE_IME or FEATURE_VOICE or FEATURE_POWER or FEATURE_VOLUME or FEATURE_APP_LINK
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -72,6 +77,12 @@ object AtvRemoteV2Client {
     var currentIp: String = ""
         private set
 
+    // Voice session coordination
+    @Volatile
+    private var pendingVoiceBegin: CompletableDeferred<Int>? = null
+    @Volatile
+    private var activeVoiceSessionId: Int? = null
+
     // Active pairing session state
     private var pairingSocket: SSLSocket? = null
     private var pairingInput: BufferedInputStream? = null
@@ -85,6 +96,7 @@ object AtvRemoteV2Client {
     fun connect(context: Context, ip: String) {
         val cleanIp = ip.trim()
         if (cleanIp.isBlank()) return
+        val appCtx = context.applicationContext
         disconnect()
         currentIp = cleanIp
         _state.value = NativeRemoteState.Connecting(cleanIp)
@@ -92,8 +104,9 @@ object AtvRemoteV2Client {
 
         scope.launch {
             var sslSocket: SSLSocket? = null
+            var handshakeCompleted = false
             try {
-                val (sslContext, _) = AtvCertStore.createSslContext(context.applicationContext)
+                val (sslContext, _) = AtvCertStore.createSslContext(appCtx)
                 val rawSocket = Socket()
                 rawSocket.tcpNoDelay = true
                 rawSocket.keepAlive = true
@@ -103,6 +116,7 @@ object AtvRemoteV2Client {
                 sslSocket.useClientMode = true
                 sslSocket.soTimeout = 20_000
                 sslSocket.startHandshake()
+                handshakeCompleted = true
                 remoteSocket = sslSocket
 
                 val input = BufferedInputStream(sslSocket.inputStream)
@@ -137,14 +151,12 @@ object AtvRemoteV2Client {
                     start()
                 }
 
-                // Read loop handles server's initial RemoteConfigure -> RemoteSetActive -> RemoteStart + Pings
                 while (running.get() && !sslSocket.isClosed) {
                     val frame = MiniProto.readFrame(input)
                     val msg = MiniProto.parse(frame)
 
                     when {
                         msg.hasField(1) -> {
-                            // remote_configure
                             val cfg = msg.getMessage(1)
                             val serverFeatures = cfg?.getInt(1, DESIRED_FEATURES) ?: DESIRED_FEATURES
                             val devInfo = cfg?.getMessage(2)
@@ -169,14 +181,13 @@ object AtvRemoteV2Client {
                                         writeVarintField(3, 1)
                                         writeStringField(4, "1")
                                         writeStringField(5, "atvremote")
-                                        writeStringField(6, "2.0.0")
+                                        writeStringField(6, "3.0.0")
                                     }
                                 }
                             }
                             enqueueFrame(reply)
                         }
                         msg.hasField(2) -> {
-                            // remote_set_active
                             val reply = MiniProto.build {
                                 writeMessageField(2) {
                                     writeVarintField(1, activeFeatures)
@@ -185,11 +196,10 @@ object AtvRemoteV2Client {
                             enqueueFrame(reply)
                         }
                         msg.hasField(40) -> {
-                            // remote_start
+                            PhonePrefs.setPairedForIp(appCtx, cleanIp, true)
                             _state.value = NativeRemoteState.Connected(cleanIp, tvModel)
                         }
                         msg.hasField(8) -> {
-                            // remote_ping_request -> immediately reply remote_ping_response
                             val pingVal = msg.getMessage(8)?.getInt(1, 0) ?: 0
                             val pong = MiniProto.build {
                                 writeMessageField(9) {
@@ -199,7 +209,6 @@ object AtvRemoteV2Client {
                             enqueueFrame(pong)
                         }
                         msg.hasField(20) -> {
-                            // remote_ime_key_inject
                             val inject = msg.getMessage(20)
                             val c1 = inject?.getMessage(1)?.getInt(1, 0) ?: 0
                             val c2 = inject?.getMessage(2)?.getInt(1, 0) ?: 0
@@ -209,7 +218,6 @@ object AtvRemoteV2Client {
                             hasImeFieldCounter = c2 != 0
                         }
                         msg.hasField(22) -> {
-                            // remote_ime_show_request
                             val status = msg.getMessage(22)?.getMessage(2)
                             if (status != null) {
                                 imeFieldCounter = status.getInt(1, imeFieldCounter)
@@ -217,12 +225,16 @@ object AtvRemoteV2Client {
                             }
                         }
                         msg.hasField(21) -> {
-                            // remote_ime_batch_edit
                             val batch = msg.getMessage(21)
                             if (batch != null) {
                                 if (!hasImeCounter) imeCounter = batch.getInt(1, imeCounter)
                                 if (!hasImeFieldCounter) imeFieldCounter = batch.getInt(2, imeFieldCounter)
                             }
+                        }
+                        msg.hasField(30) -> {
+                            // remote_voice_begin
+                            val sessionId = msg.getMessage(30)?.getInt(1, 0) ?: 0
+                            pendingVoiceBegin?.complete(sessionId)
                         }
                     }
                 }
@@ -230,15 +242,30 @@ object AtvRemoteV2Client {
                 writerThread.interrupt()
             } catch (e: Exception) {
                 if (running.get()) {
-                    // Check if port 6467 (pairing) is open -> means TV supports Google TV Remote v2, just needs pairing!
-                    val pairingOpen = isPortOpen(cleanIp, PORT_PAIRING)
-                    if (pairingOpen) {
-                        _state.value = NativeRemoteState.NeedsPairing(cleanIp)
+                    val wasPaired = PhonePrefs.isPairedForIp(appCtx, cleanIp)
+                    if (!handshakeCompleted && (e is SSLHandshakeException || !wasPaired)) {
+                        val pairingOpen = isPortOpen(cleanIp, PORT_PAIRING)
+                        if (pairingOpen) {
+                            if (e is SSLHandshakeException) {
+                                PhonePrefs.setPairedForIp(appCtx, cleanIp, false)
+                            }
+                            _state.value = NativeRemoteState.NeedsPairing(cleanIp)
+                        } else {
+                            _state.value = NativeRemoteState.Unavailable(
+                                cleanIp,
+                                e.localizedMessage ?: "Служба Android TV Remote не найдена"
+                            )
+                        }
+                    } else if (wasPaired) {
+                        // Wi-Fi dropped or TV slept — keep Disconnected so onResume auto-reconnects seamlessly
+                        _state.value = NativeRemoteState.Disconnected(cleanIp)
                     } else {
-                        _state.value = NativeRemoteState.Unavailable(
-                            cleanIp,
-                            e.localizedMessage ?: "Служба Android TV Remote не найдена"
-                        )
+                        val pairingOpen = isPortOpen(cleanIp, PORT_PAIRING)
+                        _state.value = if (pairingOpen) {
+                            NativeRemoteState.NeedsPairing(cleanIp)
+                        } else {
+                            NativeRemoteState.Unavailable(cleanIp, e.localizedMessage ?: "Нет связи")
+                        }
                     }
                 }
             } finally {
@@ -249,8 +276,15 @@ object AtvRemoteV2Client {
                 if (remoteSocket === sslSocket) remoteSocket = null
                 running.set(false)
                 outgoingQueue.clear()
+                activeVoiceSessionId = null
+                pendingVoiceBegin?.cancel()
+                pendingVoiceBegin = null
                 if (_state.value is NativeRemoteState.Connected || _state.value is NativeRemoteState.Connecting) {
-                    _state.value = NativeRemoteState.NeedsPairing(cleanIp)
+                    _state.value = if (PhonePrefs.isPairedForIp(appCtx, cleanIp)) {
+                        NativeRemoteState.Disconnected(cleanIp)
+                    } else {
+                        NativeRemoteState.NeedsPairing(cleanIp)
+                    }
                 }
             }
         }
@@ -288,59 +322,53 @@ object AtvRemoteV2Client {
             val input = BufferedInputStream(ssl.inputStream)
             val output = BufferedOutputStream(ssl.outputStream)
 
-            // 1. Send PairingRequest
             val clientName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "RemoteTV" }
             val req = MiniProto.build {
-                writeVarintField(1, 2) // protocol_version = 2
-                writeVarintField(2, 200) // STATUS_OK
-                writeMessageField(10) { // pairing_request
+                writeVarintField(1, 2)
+                writeVarintField(2, 200)
+                writeMessageField(10) {
                     writeStringField(1, "atvremote")
                     writeStringField(2, clientName)
                 }
             }
             MiniProto.writeFrame(output, req)
 
-            // 2. Receive PairingRequestAck (11)
             val ack1 = MiniProto.parse(MiniProto.readFrame(input))
             if (ack1.getInt(2) != 200 || !ack1.hasField(11)) {
                 throw IllegalStateException("ТВ отклонил запрос спаривания (status=${ack1.getInt(2)})")
             }
 
-            // 3. Send Options (20): HEXADECIMAL (3), symbol_length = 6, ROLE_TYPE_INPUT (1)
             val opt = MiniProto.build {
                 writeVarintField(1, 2)
                 writeVarintField(2, 200)
                 writeMessageField(20) {
                     writeMessageField(1) {
-                        writeVarintField(1, 3) // ENCODING_TYPE_HEXADECIMAL
-                        writeVarintField(2, 6) // 6 hex chars
+                        writeVarintField(1, 3)
+                        writeVarintField(2, 6)
                     }
-                    writeVarintField(3, 1) // ROLE_TYPE_INPUT
+                    writeVarintField(3, 1)
                 }
             }
             MiniProto.writeFrame(output, opt)
 
-            // 4. Receive server Options (20)
             val srvOpt = MiniProto.parse(MiniProto.readFrame(input))
             if (srvOpt.getInt(2) != 200 || !srvOpt.hasField(20)) {
                 throw IllegalStateException("Ошибка согласования параметров спаривания")
             }
 
-            // 5. Send Configuration (30) -> TV displays 6-character HEX code on screen!
             val cfg = MiniProto.build {
                 writeVarintField(1, 2)
                 writeVarintField(2, 200)
                 writeMessageField(30) {
                     writeMessageField(1) {
-                        writeVarintField(1, 3) // HEXADECIMAL
+                        writeVarintField(1, 3)
                         writeVarintField(2, 6)
                     }
-                    writeVarintField(2, 1) // ROLE_TYPE_INPUT
+                    writeVarintField(2, 1)
                 }
             }
             MiniProto.writeFrame(output, cfg)
 
-            // 6. Receive ConfigurationAck (31)
             val cfgAck = MiniProto.parse(MiniProto.readFrame(input))
             if (cfgAck.getInt(2) != 200 || !cfgAck.hasField(31)) {
                 throw IllegalStateException("ТВ не подтвердил отображение кода")
@@ -404,7 +432,7 @@ object AtvRemoteV2Client {
             }
 
             closePairingSocket()
-            // Now connect to Remote port 6466!
+            PhonePrefs.setPairedForIp(context.applicationContext, targetIp, true)
             connect(context.applicationContext, targetIp)
             Result.success(Unit)
         } catch (e: Exception) {
@@ -441,7 +469,7 @@ object AtvRemoteV2Client {
         val msg = MiniProto.build {
             writeMessageField(10) {
                 writeVarintField(1, keyCode)
-                writeVarintField(2, 3) // SHORT press
+                writeVarintField(2, 3)
             }
         }
         enqueueFrame(msg)
@@ -451,12 +479,12 @@ object AtvRemoteV2Client {
     fun sendText(text: String, submit: Boolean = false): Boolean {
         if (!isConnected() || text.isEmpty()) return false
         val msg = MiniProto.build {
-            writeMessageField(21) { // remote_ime_batch_edit
+            writeMessageField(21) {
                 writeVarintField(1, imeCounter)
                 writeVarintField(2, imeFieldCounter)
-                writeMessageField(3) { // edit_info
-                    writeVarintField(1, 1) // insert = 1
-                    writeMessageField(2) { // text_field_status (RemoteImeObject)
+                writeMessageField(3) {
+                    writeVarintField(1, 1)
+                    writeMessageField(2) {
                         writeVarintField(1, text.length)
                         writeVarintField(2, text.length)
                         writeStringField(3, text)
@@ -471,29 +499,91 @@ object AtvRemoteV2Client {
         return true
     }
 
+    // ---- Voice Search over Android TV Remote v2 ----
+
+    suspend fun startVoiceSession(): Int? {
+        if (!isConnected()) return null
+        val deferred = CompletableDeferred<Int>()
+        pendingVoiceBegin = deferred
+        sendKey("SEARCH")
+        val sessionId = withTimeoutOrNull(2500L) { deferred.await() }
+        pendingVoiceBegin = null
+        if (sessionId != null) {
+            activeVoiceSessionId = sessionId
+            val beginAck = MiniProto.build {
+                writeMessageField(30) {
+                    writeVarintField(1, sessionId)
+                }
+            }
+            enqueueFrame(beginAck)
+        }
+        return sessionId
+    }
+
+    fun sendVoiceChunk(sessionId: Int, pcmBytes: ByteArray) {
+        if (!isConnected()) return
+        val minChunk = 8 * 1024
+        val payload = if (pcmBytes.size < minChunk) {
+            pcmBytes.copyOf(minChunk)
+        } else {
+            pcmBytes
+        }
+        val msg = MiniProto.build {
+            writeMessageField(31) {
+                writeVarintField(1, sessionId)
+                writeBytesField(2, payload)
+            }
+        }
+        enqueueFrame(msg)
+    }
+
+    fun endVoiceSession(sessionId: Int) {
+        val msg = MiniProto.build {
+            writeMessageField(32) {
+                writeVarintField(1, sessionId)
+            }
+        }
+        enqueueFrame(msg)
+        if (activeVoiceSessionId == sessionId) {
+            activeVoiceSessionId = null
+        }
+    }
+
     private fun mapKeyNameToAndroidKeyCode(key: String): Int? = when (key.uppercase(Locale.US)) {
-        "UP" -> 19            // KEYCODE_DPAD_UP
-        "DOWN" -> 20          // KEYCODE_DPAD_DOWN
-        "LEFT" -> 21          // KEYCODE_DPAD_LEFT
-        "RIGHT" -> 22         // KEYCODE_DPAD_RIGHT
-        "OK" -> 23            // KEYCODE_DPAD_CENTER
-        "BACK", "ESCAPE" -> 4 // KEYCODE_BACK
-        "HOME" -> 3           // KEYCODE_HOME
-        "RECENTS" -> 187      // KEYCODE_APP_SWITCH
-        "MENU" -> 82          // KEYCODE_MENU
-        "POWER" -> 26         // KEYCODE_POWER
-        "VOL_UP" -> 24        // KEYCODE_VOLUME_UP
-        "VOL_DOWN" -> 25      // KEYCODE_VOLUME_DOWN
-        "MUTE" -> 164         // KEYCODE_VOLUME_MUTE
-        "PLAY_PAUSE" -> 85    // KEYCODE_MEDIA_PLAY_PAUSE
-        "NEXT" -> 87          // KEYCODE_MEDIA_NEXT
-        "PREV" -> 88          // KEYCODE_MEDIA_PREVIOUS
-        "STOP" -> 86          // KEYCODE_MEDIA_STOP
-        "ENTER" -> 66         // KEYCODE_ENTER
-        "DEL" -> 67           // KEYCODE_DEL
-        "SEARCH" -> 84        // KEYCODE_SEARCH
-        "CH_UP" -> 166        // KEYCODE_CHANNEL_UP
-        "CH_DOWN" -> 167      // KEYCODE_CHANNEL_DOWN
+        "UP" -> 19
+        "DOWN" -> 20
+        "LEFT" -> 21
+        "RIGHT" -> 22
+        "OK" -> 23
+        "BACK", "ESCAPE" -> 4
+        "HOME" -> 3
+        "RECENTS" -> 187
+        "MENU" -> 82
+        "POWER" -> 26
+        "VOL_UP" -> 24
+        "VOL_DOWN" -> 25
+        "MUTE" -> 164
+        "PLAY_PAUSE" -> 85
+        "NEXT" -> 87
+        "PREV" -> 88
+        "STOP" -> 86
+        "ENTER" -> 66
+        "DEL" -> 67
+        "SEARCH" -> 84
+        "CH_UP" -> 166
+        "CH_DOWN" -> 167
+        "INFO" -> 165
+        "GUIDE" -> 172
+        "0" -> 7
+        "1" -> 8
+        "2" -> 9
+        "3" -> 10
+        "4" -> 11
+        "5" -> 12
+        "6" -> 13
+        "7" -> 14
+        "8" -> 15
+        "9" -> 16
         else -> null
     }
 

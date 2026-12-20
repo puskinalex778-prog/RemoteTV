@@ -1,6 +1,9 @@
 package com.tvlink.tv
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -104,6 +107,7 @@ class HttpFileServer(
                 method == "GET" && path == "/api/download" -> handleDownload(query["name"] ?: "", output)
                 method == "DELETE" && path == "/api/file" -> handleDelete(query["name"] ?: "", output)
                 method == "POST" && path == "/api/open" -> handleOpen(query["name"] ?: "", output)
+                method == "GET" && path == "/api/app-icon" -> handleAppIcon(query["pkg"] ?: "", output)
                 else -> sendJson(output, 404, """{"error":"Not found"}""")
             }
         } catch (_: Exception) {
@@ -230,6 +234,41 @@ class HttpFileServer(
             sendJson(output, 200, """{"ok":true}""")
         } else {
             sendJson(output, 500, """{"ok":false,"error":"Cannot open file"}""")
+        }
+    }
+
+    private fun handleAppIcon(pkg: String, output: OutputStream) {
+        if (pkg.isBlank()) {
+            sendJson(output, 400, """{"error":"Missing pkg"}""")
+            return
+        }
+        try {
+            val drawable = context.packageManager.getApplicationIcon(pkg)
+            val size = 96
+            val bmp = if (drawable is BitmapDrawable && drawable.bitmap != null) {
+                Bitmap.createScaledBitmap(drawable.bitmap, size, size, true)
+            } else {
+                Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { b ->
+                    val canvas = Canvas(b)
+                    drawable.setBounds(0, 0, size, size)
+                    drawable.draw(canvas)
+                }
+            }
+            val baos = ByteArrayOutputStream()
+            bmp.compress(Bitmap.CompressFormat.PNG, 90, baos)
+            val png = baos.toByteArray()
+            val header = buildString {
+                append("HTTP/1.1 200 OK\r\n")
+                append("Content-Type: image/png\r\n")
+                append("Content-Length: ${png.size}\r\n")
+                append("Cache-Control: max-age=86400\r\n")
+                append("Connection: close\r\n\r\n")
+            }
+            output.write(header.toByteArray(Charsets.US_ASCII))
+            output.write(png)
+            output.flush()
+        } catch (_: Exception) {
+            sendJson(output, 404, """{"error":"Icon not found"}""")
         }
     }
 

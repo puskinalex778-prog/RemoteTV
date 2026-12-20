@@ -1,13 +1,17 @@
 package com.tvlink.phone
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -17,6 +21,8 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.tvlink.phone.databinding.ActivityMainBinding
 import com.tvlink.phone.databinding.DialogAtvPairBinding
 import com.tvlink.phone.databinding.DialogConnectBinding
@@ -33,10 +39,39 @@ class MainActivity : AppCompatActivity() {
     private var scanCollectorJob: Job? = null
     private val pendingShareUris = mutableListOf<Uri>()
 
+    private val notifPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* optional */ }
+
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val raw = result.contents ?: return@registerForActivityResult
+        try {
+            val uri = Uri.parse(raw)
+            val ip = uri.getQueryParameter("ip") ?: raw.trim()
+            val port = uri.getQueryParameter("port")?.toIntOrNull() ?: TvClient.DEFAULT_TCP_PORT
+            val pin = uri.getQueryParameter("pin").orEmpty()
+            if (ip.isNotBlank()) {
+                connectDialog?.dismiss()
+                TvClient.connect(this, ip, pin, port, alsoConnectNative = true)
+                Toast.makeText(this, "Подключение по QR к $ip...", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Exception) {
+            Toast.makeText(this, "Неверный QR-код", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED
+            ) {
+                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            }
+        }
 
         setupNavigation(savedInstanceState == null)
         setupTopBar()
@@ -48,6 +83,41 @@ class MainActivity : AppCompatActivity() {
         }
 
         handleIncomingShareIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Smart auto-reconnect when returning from sleep / background
+        val lastIp = PhonePrefs.getLastIp(this)
+        if (lastIp.isNotBlank()) {
+            val nativeState = AtvRemoteV2Client.state.value
+            if (nativeState is NativeRemoteState.Disconnected) {
+                AtvRemoteV2Client.connect(applicationContext, lastIp)
+            }
+            if (TvClient.connectionStatus.value is ConnectionStatus.Disconnected &&
+                !TvClient.isConnected() &&
+                nativeState !is NativeRemoteState.Idle
+            ) {
+                TvClient.connect(this, lastIp, PhonePrefs.getPinForIp(this, lastIp), alsoConnectNative = false)
+            }
+        }
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+        // Use phone hardware volume buttons to control Android TV volume when connected
+        if (TvClient.isAnyRemoteConnected()) {
+            when (keyCode) {
+                KeyEvent.KEYCODE_VOLUME_UP -> {
+                    TvClient.sendKey("VOL_UP")
+                    return true
+                }
+                KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                    TvClient.sendKey("VOL_DOWN")
+                    return true
+                }
+            }
+        }
+        return super.onKeyDown(keyCode, event)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -176,10 +246,11 @@ class MainActivity : AppCompatActivity() {
                             val c = comp as ConnectionStatus.Connected
                             binding.tvConnTitle.text = "● ${c.tvName}"
                             binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
-                            binding.tvConnSub.text = "${c.ip} · Пульт TV v2: ОК · Файлы/Буфер: ОК"
+                            binding.tvConnSub.text = "${c.ip} · Пульт TV v2: ОК · Файлы/Экран: ОК"
                             binding.btnConnectTop.text = "Сменить"
                             binding.bannerNativePair.visibility = View.GONE
                             binding.tvAccWarning.visibility = View.GONE
+                            RemoteNotificationHelper.showConnectedNotification(this@MainActivity, c.tvName)
                             connectDialog?.dismiss()
                         }
                         nativeConnected -> {
@@ -190,6 +261,7 @@ class MainActivity : AppCompatActivity() {
                             binding.btnConnectTop.text = "Сменить"
                             binding.bannerNativePair.visibility = View.GONE
                             binding.tvAccWarning.visibility = View.GONE
+                            RemoteNotificationHelper.showConnectedNotification(this@MainActivity, n.tvModel)
                             connectDialog?.dismiss()
                         }
                         compConnected -> {
@@ -199,16 +271,18 @@ class MainActivity : AppCompatActivity() {
                             val nativeTxt = when (native) {
                                 is NativeRemoteState.Connecting -> "подключение пульта..."
                                 is NativeRemoteState.NeedsPairing -> "нужно спаривание пульта"
+                                is NativeRemoteState.Disconnected -> "переподключение пульта..."
                                 else -> if (c.accessibilityEnabled) "Спец. возм.: ОК" else "нужно спарить пульт"
                             }
-                            binding.tvConnSub.text = "${c.ip} · Файлы/Прил.: ОК · $nativeTxt"
+                            binding.tvConnSub.text = "${c.ip} · Файлы/Экран: ОК · $nativeTxt"
                             binding.btnConnectTop.text = "Сменить"
 
                             val showPairBanner = native is NativeRemoteState.NeedsPairing ||
                                 native is NativeRemoteState.PairingCodeShown
                             binding.bannerNativePair.visibility = if (showPairBanner) View.VISIBLE else View.GONE
                             binding.tvAccWarning.visibility =
-                                if (!showPairBanner && !c.accessibilityEnabled) View.VISIBLE else View.GONE
+                                if (!showPairBanner && !c.accessibilityEnabled && native !is NativeRemoteState.Disconnected) View.VISIBLE else View.GONE
+                            RemoteNotificationHelper.showConnectedNotification(this@MainActivity, c.tvName)
                             connectDialog?.dismiss()
                         }
                         native is NativeRemoteState.NeedsPairing -> {
@@ -245,6 +319,7 @@ class MainActivity : AppCompatActivity() {
                             binding.btnConnectTop.text = "Подключить"
                             binding.bannerNativePair.visibility = View.GONE
                             binding.tvAccWarning.visibility = View.GONE
+                            RemoteNotificationHelper.cancel(this@MainActivity)
                         }
                     }
                 }
@@ -336,6 +411,16 @@ class MainActivity : AppCompatActivity() {
         }
         dialogBinding.rvDiscovered.layoutManager = LinearLayoutManager(this)
         dialogBinding.rvDiscovered.adapter = adapter
+
+        dialogBinding.btnScanQr.setOnClickListener {
+            val opts = ScanOptions().apply {
+                setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                setPrompt("Наведите камеру на QR-код на экране Android TV")
+                setBeepEnabled(false)
+                setOrientationLocked(true)
+            }
+            qrScanLauncher.launch(opts)
+        }
 
         dialogBinding.btnRescan.setOnClickListener {
             dialogBinding.tvScanStatus.text = "Сканирование Wi-Fi сети (mDNS + RemoteTV)..."

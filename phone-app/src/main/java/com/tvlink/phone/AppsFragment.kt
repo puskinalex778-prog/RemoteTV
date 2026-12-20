@@ -1,8 +1,10 @@
 package com.tvlink.phone
 
+import android.graphics.Bitmap
 import android.os.Bundle
 import android.text.Editable
 import android.text.TextWatcher
+import android.util.LruCache
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -15,6 +17,7 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.tvlink.phone.databinding.FragmentAppsBinding
 import com.tvlink.phone.databinding.ItemTvAppBinding
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
 class AppsFragment : Fragment() {
@@ -24,6 +27,10 @@ class AppsFragment : Fragment() {
 
     private lateinit var appsAdapter: AppsAdapter
     private var allApps: List<TvAppItem> = emptyList()
+
+    companion object {
+        private val iconCache = LruCache<String, Bitmap>(80)
+    }
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -37,14 +44,17 @@ class AppsFragment : Fragment() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
-        appsAdapter = AppsAdapter { app ->
-            if (TvClient.isConnected()) {
-                TvClient.launchApp(app.pkg)
-                Toast.makeText(requireContext(), "Запуск на ТВ: ${app.name}", Toast.LENGTH_SHORT).show()
-            } else {
-                Toast.makeText(requireContext(), "Нет подключения к ТВ", Toast.LENGTH_SHORT).show()
+        appsAdapter = AppsAdapter(
+            scope = viewLifecycleOwner.lifecycleScope,
+            onLaunch = { app ->
+                if (TvClient.isConnected()) {
+                    TvClient.launchApp(app.pkg)
+                    Toast.makeText(requireContext(), "Запуск на ТВ: ${app.name}", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(requireContext(), "Нет подключения к RemoteTV-TV", Toast.LENGTH_SHORT).show()
+                }
             }
-        }
+        )
         binding.rvApps.layoutManager = LinearLayoutManager(requireContext())
         binding.rvApps.adapter = appsAdapter
 
@@ -99,7 +109,7 @@ class AppsFragment : Fragment() {
         appsAdapter.submit(filtered)
         binding.tvAppsEmpty.visibility = if (filtered.isEmpty()) View.VISIBLE else View.GONE
         binding.tvAppsEmpty.text = when {
-            !TvClient.isConnected() -> "Подключитесь к Android TV, чтобы увидеть установленные приложения."
+            !TvClient.isConnected() -> "Подключитесь к RemoteTV-TV, чтобы увидеть установленные приложения."
             allApps.isEmpty() -> "Загрузка списка приложений с Android TV..."
             else -> "Ничего не найдено по запросу «$query»."
         }
@@ -111,6 +121,7 @@ class AppsFragment : Fragment() {
     }
 
     private class AppsAdapter(
+        private val scope: CoroutineScope,
         private val onLaunch: (TvAppItem) -> Unit
     ) : RecyclerView.Adapter<AppsAdapter.VH>() {
 
@@ -131,6 +142,24 @@ class AppsFragment : Fragment() {
             val app = items[position]
             holder.binding.tvAppName.text = app.name
             holder.binding.tvAppPkg.text = app.pkg
+            holder.binding.ivAppIcon.tag = app.pkg
+
+            val cached = iconCache.get(app.pkg)
+            if (cached != null) {
+                holder.binding.ivAppIcon.setImageBitmap(cached)
+            } else {
+                holder.binding.ivAppIcon.setImageResource(R.drawable.ic_apps)
+                scope.launch {
+                    val bmp = TvClient.fetchAppIcon(app.pkg)
+                    if (bmp != null) {
+                        iconCache.put(app.pkg, bmp)
+                        if (holder.binding.ivAppIcon.tag == app.pkg) {
+                            holder.binding.ivAppIcon.setImageBitmap(bmp)
+                        }
+                    }
+                }
+            }
+
             holder.binding.root.setOnClickListener { onLaunch(app) }
         }
 

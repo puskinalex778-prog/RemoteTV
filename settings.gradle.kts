@@ -21,5 +21,6 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "TV-Remote-Link"
+include(":shared")
 include(":tv-app")
 include(":phone-app")

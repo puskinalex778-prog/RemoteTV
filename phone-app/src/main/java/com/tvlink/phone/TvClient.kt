@@ -2,6 +2,8 @@ package com.tvlink.phone
 
 import android.content.ContentValues
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.net.nsd.NsdManager
@@ -517,6 +519,62 @@ object TvClient {
 
     fun openAccessibilitySettingsOnTv() {
         enqueue(JSONObject().put("cmd", "OPEN_ACC_SETTINGS"))
+    }
+
+    fun sendCastMedia(type: String, url: String, title: String, mime: String = "") {
+        enqueue(JSONObject().apply {
+            put("cmd", "CAST_MEDIA")
+            put("type", type)
+            put("url", url)
+            put("title", title)
+            put("mime", mime)
+        })
+    }
+
+    fun sendCastStop() {
+        enqueue(JSONObject().put("cmd", "CAST_STOP"))
+    }
+
+    fun getLocalWifiIp(): String? {
+        val ips = mutableListOf<String>()
+        try {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback || nif.isVirtual) continue
+                val name = nif.name.lowercase(Locale.ROOT)
+                val preferred = name.startsWith("wlan") || name.startsWith("ap") ||
+                    name.startsWith("swlan") || name.startsWith("eth")
+                for (ia in nif.interfaceAddresses) {
+                    val addr = ia.address
+                    if (addr is Inet4Address && !addr.isLoopbackAddress && !addr.isLinkLocalAddress) {
+                        val host = addr.hostAddress ?: continue
+                        if (preferred) ips.add(0, host) else ips.add(host)
+                    }
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return ips.firstOrNull()
+    }
+
+    suspend fun fetchAppIcon(pkg: String): Bitmap? = withContext(Dispatchers.IO) {
+        val conn = connectedInfo() ?: return@withContext null
+        try {
+            val encodedPkg = URLEncoder.encode(pkg, "UTF-8")
+            val req = Request.Builder()
+                .url("http://${conn.ip}:${conn.httpPort}/api/app-icon?pkg=$encodedPkg")
+                .header("X-TVLink-Pin", conn.pin)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val bytes = resp.body?.bytes() ?: return@withContext null
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     fun moveMouse(dx: Float, dy: Float) {

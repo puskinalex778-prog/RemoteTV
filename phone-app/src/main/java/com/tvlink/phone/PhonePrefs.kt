@@ -10,6 +10,22 @@ object PhonePrefs {
     private const val KEY_PIN_PREFIX = "pin_for_"
     private const val KEY_SENSITIVITY = "mouse_sensitivity"
     private const val KEY_HISTORY = "text_history"
+    private const val KEY_PAIRED_PREFIX = "atv_paired_"
+    private const val KEY_MIRROR_QUALITY = "mirror_quality" // 0=Fast(480p), 1=Balanced(720p), 2=HD(1080p)
+
+    fun isPairedForIp(context: Context, ip: String): Boolean =
+        prefs(context).getBoolean(KEY_PAIRED_PREFIX + ip.trim(), false)
+
+    fun setPairedForIp(context: Context, ip: String, paired: Boolean) {
+        prefs(context).edit().putBoolean(KEY_PAIRED_PREFIX + ip.trim(), paired).apply()
+    }
+
+    fun getMirrorQuality(context: Context): Int =
+        prefs(context).getInt(KEY_MIRROR_QUALITY, 1).coerceIn(0, 2)
+
+    fun setMirrorQuality(context: Context, quality: Int) {
+        prefs(context).edit().putInt(KEY_MIRROR_QUALITY, quality.coerceIn(0, 2)).apply()
+    }
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

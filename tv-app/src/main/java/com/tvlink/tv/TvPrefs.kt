@@ -2,16 +2,17 @@ package com.tvlink.tv
 
 import android.content.Context
 import android.os.Build
+import com.tvlink.shared.TvLinkProtocol
 import kotlin.random.Random
 
 object TvPrefs {
-    const val UDP_DISCOVERY_PORT = 45890
-    const val TCP_CONTROL_PORT = 45891
-    const val HTTP_FILE_PORT = 45892
+    const val UDP_DISCOVERY_PORT = TvLinkProtocol.UDP_DISCOVERY_PORT
+    const val TCP_CONTROL_PORT = TvLinkProtocol.TCP_CONTROL_PORT
+    const val HTTP_FILE_PORT = TvLinkProtocol.HTTP_FILE_PORT
 
     private const val PREFS_NAME = "tvlink_tv_prefs"
     private const val KEY_PIN = "pin"
-    private const val KEY_PIN_ENABLED = "pin_enabled"
+    private const val KEY_PIN_ENABLED = "pin_enabled_v3"
     private const val KEY_AUTOSTART = "autostart"
     private const val KEY_TV_NAME = "tv_name"
 
@@ -36,8 +37,9 @@ object TvPrefs {
 
     private fun generatePin(): String = Random.nextInt(1000, 10000).toString()
 
+    // Default OFF in v3 so home Wi-Fi connection takes 1 tap (no double PIN with Android TV Remote v2)
     fun isPinEnabled(context: Context): Boolean =
-        prefs(context).getBoolean(KEY_PIN_ENABLED, true)
+        prefs(context).getBoolean(KEY_PIN_ENABLED, false)
 
     fun setPinEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_PIN_ENABLED, enabled).apply()

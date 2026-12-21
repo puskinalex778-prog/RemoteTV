@@ -48,7 +48,7 @@
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
-            <!-- Mirror Quality Selector + System Cast -->
+            <!-- Mirror Quality + Audio Toggle + System Cast -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -62,24 +62,37 @@
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_round_btn"
-                    android:text="Качество: 720p"
+                    android:text="720p"
                     android:textAllCaps="false"
                     android:textColor="@color/accent_blue"
                     android:textSize="12sp" />
 
                 <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnMirrorAudio"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1.05"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="🔊 Звук: Вкл"
+                    android:textAllCaps="false"
+                    android:textColor="@color/status_ok"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnSystemCast"
                     android:layout_width="0dp"
                     android:layout_height="38dp"
-                    android:layout_weight="1.15"
+                    android:layout_weight="1"
                     android:background="@drawable/bg_round_btn"
-                    android:text="📡 Miracast / Smart View"
+                    android:text="📡 Miracast"
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary"
                     android:textSize="12sp" />
             </LinearLayout>
 
-            <!-- Photo & Video Cast Row -->
+            <!-- Photo, Video & Music Cast Row -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -93,7 +106,7 @@
                     android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_round_btn"
-                    android:text="🖼 Фото на ТВ"
+                    android:text="🖼 Фото"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
                     android:textSize="13sp"
@@ -103,13 +116,83 @@
                     android:id="@+id/btnCastVideo"
                     android:layout_width="0dp"
                     android:layout_height="44dp"
+                    android:layout_marginEnd="6dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_round_btn"
-                    android:text="🎬 Видео на ТВ"
+                    android:text="🎬 Видео"
                     android:textAllCaps="false"
                     android:textColor="#FFFFFF"
                     android:textSize="13sp"
                     android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnCastAudio"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="🎵 Музыка"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- ExoPlayer Remote Controls (visible during Video / Music Cast) -->
+            <LinearLayout
+                android:id="@+id/layoutCastPlayerControls"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:background="@drawable/bg_input"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:padding="6dp"
+                android:visibility="gone">
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnCastSeekBack"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="⏪ −10с"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnCastPlayPause"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1.1"
+                    android:background="@drawable/bg_accent_btn"
+                    android:text="⏯ Пауза"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnCastSeekFwd"
+                    android:layout_width="0dp"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="6dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="⏩ +10с"
+                    android:textAllCaps="false"
+                    android:textColor="#FFFFFF"
+                    android:textSize="12sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnCastMute"
+                    android:layout_width="42dp"
+                    android:layout_height="36dp"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="🔇"
+                    android:textSize="14sp" />
             </LinearLayout>
 
             <!-- Photo Slideshow Controls (visible when multiple photos picked) -->

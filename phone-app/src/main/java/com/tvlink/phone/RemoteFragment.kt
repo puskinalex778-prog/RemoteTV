@@ -1,25 +1,39 @@
 package com.tvlink.phone
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.tvlink.phone.databinding.DialogGamepadBinding
 import com.tvlink.phone.databinding.FragmentRemoteBinding
+import kotlinx.coroutines.launch
 
 class RemoteFragment : Fragment() {
 
     private var _binding: FragmentRemoteBinding? = null
     private val binding get() = _binding!!
+
+    private val repeatHandler = Handler(Looper.getMainLooper())
+    private var activeRepeatRunnable: Runnable? = null
 
     private val audioPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -40,6 +54,7 @@ class RemoteFragment : Fragment() {
         return binding.root
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
 
@@ -51,10 +66,45 @@ class RemoteFragment : Fragment() {
             }
         }
 
-        bindKey(binding.btnUp, "UP")
-        bindKey(binding.btnDown, "DOWN")
-        bindKey(binding.btnLeft, "LEFT")
-        bindKey(binding.btnRight, "RIGHT")
+        // Repeatable press-and-hold keys for fast scrolling and volume adjustment
+        fun bindRepeatKey(button: View, key: String) {
+            button.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        if (!ensureConnected()) return@setOnTouchListener true
+                        TvClient.sendKey(key)
+                        stopRepeat()
+                        val runnable = object : Runnable {
+                            override fun run() {
+                                if (TvClient.isAnyRemoteConnected()) {
+                                    TvClient.sendKey(key)
+                                    repeatHandler.postDelayed(this, 130L)
+                                }
+                            }
+                        }
+                        activeRepeatRunnable = runnable
+                        repeatHandler.postDelayed(runnable, 420L)
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        stopRepeat()
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        bindRepeatKey(binding.btnUp, "UP")
+        bindRepeatKey(binding.btnDown, "DOWN")
+        bindRepeatKey(binding.btnLeft, "LEFT")
+        bindRepeatKey(binding.btnRight, "RIGHT")
+        bindRepeatKey(binding.btnVolDown, "VOL_DOWN")
+        bindRepeatKey(binding.btnVolUp, "VOL_UP")
+
         bindKey(binding.btnOk, "OK")
         bindKey(binding.btnBack, "BACK")
         bindKey(binding.btnHome, "HOME")
@@ -62,8 +112,6 @@ class RemoteFragment : Fragment() {
         bindKey(binding.btnMenu, "MENU")
         bindKey(binding.btnPower, "POWER")
         bindKey(binding.btnMute, "MUTE")
-        bindKey(binding.btnVolDown, "VOL_DOWN")
-        bindKey(binding.btnVolUp, "VOL_UP")
         bindKey(binding.btnChDown, "CH_DOWN")
         bindKey(binding.btnChUp, "CH_UP")
         bindKey(binding.btnPrev, "PREV")
@@ -109,6 +157,42 @@ class RemoteFragment : Fragment() {
             }
         }
 
+        // WOW Tools Row
+        binding.btnOpenGamepad.setOnClickListener {
+            if (!ensureConnected()) return@setOnClickListener
+            openGamepadDialog()
+        }
+
+        binding.btnOpenUrlOnTv.setOnClickListener {
+            if (!ensureConnected()) return@setOnClickListener
+            openUrlDialog()
+        }
+
+        binding.btnSendBanner.setOnClickListener {
+            if (!TvClient.isConnected()) {
+                Toast.makeText(requireContext(), "Откройте RemoteTV-TV на телевизоре для отправки баннеров", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            openBannerDialog()
+        }
+
+        binding.btnSleepTimer.setOnClickListener {
+            openSleepTimerDialog()
+        }
+
+        // Observe Sleep Timer countdown
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                SleepTimerManager.remainingSeconds.collect { secs ->
+                    binding.btnSleepTimer.text = if (secs > 0) {
+                        "🌙 ${SleepTimerManager.formatRemaining(secs)}"
+                    } else {
+                        "🌙 Сон"
+                    }
+                }
+            }
+        }
+
         val sendQuickText = {
             if (ensureConnected()) {
                 val txt = binding.etQuickText.text?.toString() ?: ""
@@ -149,6 +233,132 @@ class RemoteFragment : Fragment() {
         }
     }
 
+    @SuppressLint("ClickableViewAccessibility")
+    private fun openGamepadDialog() {
+        val gb = DialogGamepadBinding.inflate(layoutInflater)
+        val dlg = AlertDialog.Builder(requireContext())
+            .setView(gb.root)
+            .create()
+
+        fun bindHoldKey(btn: View, key: String) {
+            btn.setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        v.isPressed = true
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+                        TvClient.sendKeyDirection(key, 1) // START_LONG
+                        true
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        TvClient.sendKeyDirection(key, 2) // END_LONG
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+
+        bindHoldKey(gb.btnGpUp, "UP")
+        bindHoldKey(gb.btnGpDown, "DOWN")
+        bindHoldKey(gb.btnGpLeft, "LEFT")
+        bindHoldKey(gb.btnGpRight, "RIGHT")
+        bindHoldKey(gb.btnGpA, "BTN_A")
+        bindHoldKey(gb.btnGpB, "BTN_B")
+        bindHoldKey(gb.btnGpX, "BTN_X")
+        bindHoldKey(gb.btnGpY, "BTN_Y")
+        bindHoldKey(gb.btnGpL1, "BTN_L1")
+        bindHoldKey(gb.btnGpR1, "BTN_R1")
+        bindHoldKey(gb.btnGpStart, "BTN_START")
+        bindHoldKey(gb.btnGpSelect, "BTN_SELECT")
+
+        gb.btnGpBack.setOnClickListener { TvClient.sendKey("BACK") }
+        gb.btnCloseGamepad.setOnClickListener { dlg.dismiss() }
+
+        dlg.show()
+    }
+
+    private fun openUrlDialog() {
+        val input = EditText(requireContext()).apply {
+            hint = "https://youtube.com/... или прямая ссылка .mp4 / .m3u8"
+            setPadding(40, 28, 40, 28)
+            setSingleLine(true)
+            // Pre-fill if clipboard contains a URL
+            val cm = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            val clip = cm.primaryClip?.takeIf { it.itemCount > 0 }
+                ?.getItemAt(0)?.coerceToText(requireContext())?.toString().orEmpty().trim()
+            if (clip.startsWith("http://", true) || clip.startsWith("https://", true)) {
+                setText(clip)
+                setSelection(clip.length)
+            }
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("🌐 Открыть ссылку / видео на ТВ")
+            .setMessage("Ссылки YouTube/сайты откроются на ТВ, а прямые потоки .mp4/.mkv/.m3u8 запустятся со звуком в ExoPlayer.")
+            .setView(input)
+            .setPositiveButton("Открыть на ТВ") { _, _ ->
+                val url = input.text?.toString()?.trim().orEmpty()
+                if (url.isNotBlank()) {
+                    TvClient.openUrlOnTv(url)
+                    PhonePrefs.addHistory(requireContext(), url)
+                    Toast.makeText(requireContext(), "Ссылка отправлена на ТВ!", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun openBannerDialog() {
+        val input = EditText(requireContext()).apply {
+            hint = "Например: Ужин готов! 🍽"
+            setPadding(40, 28, 40, 28)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("💬 Сообщение поверх экрана ТВ")
+            .setMessage("Появится красивой плашкой на 8 секунд поверх любого фильма или игры на ТВ.")
+            .setView(input)
+            .setPositiveButton("Показать на ТВ") { _, _ ->
+                val txt = input.text?.toString()?.trim().orEmpty()
+                if (txt.isNotBlank()) {
+                    TvClient.sendTvBanner(txt)
+                    Toast.makeText(requireContext(), "Сообщение показано на экране ТВ", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun openSleepTimerDialog() {
+        val options = arrayOf(
+            "15 минут",
+            "30 минут",
+            "45 минут",
+            "60 минут",
+            "90 минут",
+            "Отменить таймер"
+        )
+        val mins = intArrayOf(15, 30, 45, 60, 90, 0)
+        AlertDialog.Builder(requireContext())
+            .setTitle("🌙 Таймер сна Android TV")
+            .setItems(options) { _, which ->
+                val m = mins[which]
+                if (m > 0) {
+                    SleepTimerManager.start(m)
+                    Toast.makeText(requireContext(), "ТВ уснёт через $m мин", Toast.LENGTH_SHORT).show()
+                } else {
+                    SleepTimerManager.cancel()
+                    Toast.makeText(requireContext(), "Таймер сна отменён", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun stopRepeat() {
+        activeRepeatRunnable?.let { repeatHandler.removeCallbacks(it) }
+        activeRepeatRunnable = null
+    }
+
     private fun toggleVoiceSearch() {
         if (VoiceSearchManager.isRecording()) {
             VoiceSearchManager.stop()
@@ -174,6 +384,7 @@ class RemoteFragment : Fragment() {
     }
 
     override fun onDestroyView() {
+        stopRepeat()
         VoiceSearchManager.stop()
         super.onDestroyView()
         _binding = null

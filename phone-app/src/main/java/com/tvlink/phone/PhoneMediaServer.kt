@@ -10,8 +10,10 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
@@ -50,6 +52,8 @@ object PhoneMediaServer {
 
     @Volatile
     private var mirrorActive: Boolean = false
+
+    private val audioQueue = ArrayBlockingQueue<ByteArray>(20)
 
     fun ensureStarted(context: Context): Boolean {
         appContext = context.applicationContext
@@ -117,6 +121,7 @@ object PhoneMediaServer {
 
     fun setMirrorActive(active: Boolean) {
         mirrorActive = active
+        audioQueue.clear()
         if (!active) {
             synchronized(frameLock) {
                 latestJpegFrame = null
@@ -133,11 +138,21 @@ object PhoneMediaServer {
         }
     }
 
+    fun pushMirrorAudio(pcmChunk: ByteArray) {
+        if (!mirrorActive) return
+        while (!audioQueue.offer(pcmChunk)) {
+            audioQueue.poll() // drop oldest chunk to keep audio latency near zero
+        }
+    }
+
     fun buildMediaUrl(phoneIp: String): String =
         "http://$phoneIp:${TvLinkProtocol.PHONE_CAST_PORT}/media?t=${System.currentTimeMillis()}"
 
     fun buildMirrorUrl(phoneIp: String): String =
         "http://$phoneIp:${TvLinkProtocol.PHONE_CAST_PORT}/mirror?t=${System.currentTimeMillis()}"
+
+    fun buildMirrorAudioUrl(phoneIp: String): String =
+        "http://$phoneIp:${TvLinkProtocol.PHONE_CAST_PORT}/mirror-audio?t=${System.currentTimeMillis()}"
 
     fun stop() {
         running.set(false)
@@ -176,6 +191,7 @@ object PhoneMediaServer {
             when (path) {
                 "/media" -> serveMedia(headers, output)
                 "/mirror" -> serveMirrorStream(socket, output)
+                "/mirror-audio" -> serveMirrorAudioStream(socket, output)
                 else -> {
                     output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                     output.flush()
@@ -300,6 +316,30 @@ object PhoneMediaServer {
             output.write(bytes)
             output.write("\r\n".toByteArray(Charsets.US_ASCII))
             output.flush()
+        }
+    }
+
+    private fun serveMirrorAudioStream(socket: Socket, output: OutputStream) {
+        socket.soTimeout = 0
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: application/octet-stream\r\n")
+            append("Cache-Control: no-cache, no-store\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(Charsets.US_ASCII))
+        output.flush()
+
+        while (running.get() && mirrorActive && !socket.isClosed) {
+            val chunk = try {
+                audioQueue.poll(500L, TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                break
+            }
+            if (chunk != null) {
+                output.write(chunk)
+                output.flush()
+            }
         }
     }
 

@@ -146,11 +146,19 @@ class MainActivity : AppCompatActivity() {
                 }
             } else if (!sharedText.isNullOrBlank()) {
                 if (TvClient.isAnyRemoteConnected()) {
-                    TvClient.setTvClipboard(sharedText, paste = true)
-                    PhonePrefs.addHistory(this, sharedText)
-                    Toast.makeText(this, "Текст/ссылка отправлены на Android TV", Toast.LENGTH_LONG).show()
+                    val trimmed = sharedText.trim()
+                    val urlMatch = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(trimmed)?.value
+                    if (urlMatch != null) {
+                        TvClient.openUrlOnTv(urlMatch)
+                        PhonePrefs.addHistory(this, urlMatch)
+                        Toast.makeText(this, "🌐 Ссылка открыта на Android TV!", Toast.LENGTH_LONG).show()
+                    } else {
+                        TvClient.setTvClipboard(trimmed, paste = true)
+                        PhonePrefs.addHistory(this, trimmed)
+                        Toast.makeText(this, "Текст отправлен на Android TV", Toast.LENGTH_LONG).show()
+                    }
                 } else {
-                    Toast.makeText(this, "Подключитесь к ТВ для передачи текста", Toast.LENGTH_LONG).show()
+                    Toast.makeText(this, "Подключитесь к ТВ для передачи текста или ссылки", Toast.LENGTH_LONG).show()
                     openConnectDialog()
                 }
             }

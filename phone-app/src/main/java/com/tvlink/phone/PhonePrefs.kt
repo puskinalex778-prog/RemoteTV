@@ -12,6 +12,14 @@ object PhonePrefs {
     private const val KEY_HISTORY = "text_history"
     private const val KEY_PAIRED_PREFIX = "atv_paired_"
     private const val KEY_MIRROR_QUALITY = "mirror_quality" // 0=Fast(480p), 1=Balanced(720p), 2=HD(1080p)
+    private const val KEY_MIRROR_AUDIO = "mirror_audio"
+
+    fun isMirrorAudioEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_MIRROR_AUDIO, true)
+
+    fun setMirrorAudioEnabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MIRROR_AUDIO, enabled).apply()
+    }
 
     fun isPairedForIp(context: Context, ip: String): Boolean =
         prefs(context).getBoolean(KEY_PAIRED_PREFIX + ip.trim(), false)

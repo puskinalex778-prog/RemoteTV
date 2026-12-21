@@ -1,10 +1,13 @@
 package com.tvlink.phone
 
+import android.Manifest
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.view.LayoutInflater
@@ -12,6 +15,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -34,6 +38,7 @@ class FilesFragment : Fragment() {
 
     private var slideshowUris: List<Uri> = emptyList()
     private var slideshowIndex: Int = 0
+    private var mediaCastActive: Boolean = false
 
     private val pickFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -57,8 +62,23 @@ class FilesFragment : Fragment() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            castVideoToTv(uri)
+            castMediaToTv(uri, isAudioOnly = false)
         }
+    }
+
+    private val pickAudioCastLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            castMediaToTv(uri, isAudioOnly = true)
+        }
+    }
+
+    private val mirrorAudioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        // Proceed to MediaProjection prompt regardless (with or without audio)
+        launchScreenCapturePrompt()
     }
 
     private val screenCaptureLauncher = registerForActivityResult(
@@ -66,12 +86,17 @@ class FilesFragment : Fragment() {
     ) { result ->
         if (result.resultCode == Activity.RESULT_OK && result.data != null) {
             val quality = PhonePrefs.getMirrorQuality(requireContext())
-            ScreenMirrorService.start(requireContext(), result.resultCode, result.data!!, quality)
-            Toast.makeText(
-                requireContext(),
-                "Трансляция экрана запущена! Можно сворачивать приложение и запускать игры.",
-                Toast.LENGTH_LONG
-            ).show()
+            val wantAudio = PhonePrefs.isMirrorAudioEnabled(requireContext()) &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO) ==
+                PackageManager.PERMISSION_GRANTED
+            ScreenMirrorService.start(requireContext(), result.resultCode, result.data!!, quality, wantAudio)
+            val msg = if (wantAudio) {
+                "Трансляция экрана + 🔊 звука на ТВ запущена! Можно открывать игры и программы."
+            } else {
+                "Трансляция экрана запущена! Можно сворачивать приложение и запускать игры."
+            }
+            Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
         } else {
             Toast.makeText(requireContext(), "Доступ к захвату экрана не выдан", Toast.LENGTH_SHORT).show()
         }
@@ -98,6 +123,7 @@ class FilesFragment : Fragment() {
         binding.rvRemoteFiles.adapter = filesAdapter
 
         updateQualityLabel()
+        updateAudioToggleLabel()
 
         binding.btnScreenMirror.setOnClickListener {
             if (ScreenMirrorService.isMirroring.value) {
@@ -111,15 +137,15 @@ class FilesFragment : Fragment() {
                 Toast.makeText(requireContext(), "Нет Wi-Fi подключения для трансляции", Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
-            try {
-                val mpm = requireContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-                screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
-            } catch (e: Exception) {
-                Toast.makeText(
-                    requireContext(),
-                    "Система не разрешила захват экрана: ${e.localizedMessage}",
-                    Toast.LENGTH_LONG
-                ).show()
+            // Request RECORD_AUDIO once on Android 10+ so AudioPlaybackCapture can stream game/app sound to TV
+            if (PhonePrefs.isMirrorAudioEnabled(requireContext()) &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
+                ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO) !=
+                PackageManager.PERMISSION_GRANTED
+            ) {
+                mirrorAudioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            } else {
+                launchScreenCapturePrompt()
             }
         }
 
@@ -127,6 +153,20 @@ class FilesFragment : Fragment() {
             val next = (PhonePrefs.getMirrorQuality(requireContext()) + 1) % 3
             PhonePrefs.setMirrorQuality(requireContext(), next)
             updateQualityLabel()
+        }
+
+        binding.btnMirrorAudio.setOnClickListener {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                Toast.makeText(
+                    requireContext(),
+                    "Захват звука экрана требует Android 10 и выше",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            }
+            val next = !PhonePrefs.isMirrorAudioEnabled(requireContext())
+            PhonePrefs.setMirrorAudioEnabled(requireContext(), next)
+            updateAudioToggleLabel()
         }
 
         binding.btnSystemCast.setOnClickListener {
@@ -155,6 +195,24 @@ class FilesFragment : Fragment() {
             pickVideoCastLauncher.launch(arrayOf("video/*"))
         }
 
+        binding.btnCastAudio.setOnClickListener {
+            if (!ensureConnected()) return@setOnClickListener
+            pickAudioCastLauncher.launch(arrayOf("audio/*"))
+        }
+
+        binding.btnCastSeekBack.setOnClickListener {
+            if (TvClient.isConnected()) TvClient.sendCastControl("seek_back")
+        }
+        binding.btnCastPlayPause.setOnClickListener {
+            if (TvClient.isConnected()) TvClient.sendCastControl("play_pause")
+        }
+        binding.btnCastSeekFwd.setOnClickListener {
+            if (TvClient.isConnected()) TvClient.sendCastControl("seek_fwd")
+        }
+        binding.btnCastMute.setOnClickListener {
+            if (TvClient.isConnected()) TvClient.sendCastControl("mute")
+        }
+
         binding.btnPhotoPrev.setOnClickListener {
             if (slideshowUris.isNotEmpty()) {
                 slideshowIndex = (slideshowIndex - 1 + slideshowUris.size) % slideshowUris.size
@@ -176,7 +234,9 @@ class FilesFragment : Fragment() {
             TvClient.sendCastStop()
             PhoneTransferService.stop(requireContext())
             slideshowUris = emptyList()
+            mediaCastActive = false
             binding.layoutSlideshowControls.visibility = View.GONE
+            binding.layoutCastPlayerControls.visibility = View.GONE
             binding.btnStopCast.visibility = View.GONE
             Toast.makeText(requireContext(), "Показ на ТВ остановлен", Toast.LENGTH_SHORT).show()
         }
@@ -203,7 +263,7 @@ class FilesFragment : Fragment() {
                             binding.btnStopCast.visibility = View.VISIBLE
                         } else {
                             binding.btnScreenMirror.text = "📱 Транслировать экран телефона на ТВ"
-                            if (slideshowUris.isEmpty()) {
+                            if (slideshowUris.isEmpty() && !mediaCastActive) {
                                 binding.btnStopCast.visibility = View.GONE
                             }
                         }
@@ -249,13 +309,37 @@ class FilesFragment : Fragment() {
         }
     }
 
+    private fun launchScreenCapturePrompt() {
+        try {
+            val mpm = requireContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+            screenCaptureLauncher.launch(mpm.createScreenCaptureIntent())
+        } catch (e: Exception) {
+            Toast.makeText(
+                requireContext(),
+                "Система не разрешила захват экрана: ${e.localizedMessage}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
     private fun updateQualityLabel() {
         val label = when (PhonePrefs.getMirrorQuality(requireContext())) {
-            0 -> "Качество: 480p (Игры)"
-            2 -> "Качество: 1080p (HD)"
-            else -> "Качество: 720p"
+            0 -> "480p (Игры)"
+            2 -> "1080p (HD)"
+            else -> "720p"
         }
         binding.btnMirrorQuality.text = label
+    }
+
+    private fun updateAudioToggleLabel() {
+        val enabled = PhonePrefs.isMirrorAudioEnabled(requireContext()) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+        if (enabled) {
+            binding.btnMirrorAudio.text = "🔊 Звук: Вкл"
+            binding.btnMirrorAudio.setTextColor(ContextCompat.getColor(requireContext(), R.color.status_ok))
+        } else {
+            binding.btnMirrorAudio.text = "🔇 Звук: Выкл"
+            binding.btnMirrorAudio.setTextColor(ContextCompat.getColor(requireContext(), R.color.text_secondary))
+        }
     }
 
     private fun showCurrentSlideshowPhoto() {
@@ -271,6 +355,8 @@ class FilesFragment : Fragment() {
         val url = PhoneMediaServer.buildMediaUrl(phoneIp)
         TvClient.sendCastMedia("image", url, name, mime)
 
+        mediaCastActive = false
+        binding.layoutCastPlayerControls.visibility = View.GONE
         binding.btnStopCast.visibility = View.VISIBLE
         if (slideshowUris.size > 1) {
             binding.layoutSlideshowControls.visibility = View.VISIBLE
@@ -281,20 +367,33 @@ class FilesFragment : Fragment() {
         Toast.makeText(requireContext(), "Фото открыто на ТВ: $name", Toast.LENGTH_SHORT).show()
     }
 
-    private fun castVideoToTv(uri: Uri) {
+    private fun castMediaToTv(uri: Uri, isAudioOnly: Boolean) {
         if (!ensureConnected()) return
         val phoneIp = TvClient.getLocalWifiIp()
         if (phoneIp.isNullOrBlank()) {
             Toast.makeText(requireContext(), "Не найден локальный Wi-Fi IP телефона", Toast.LENGTH_SHORT).show()
             return
         }
-        val (name, mime, _) = PhoneMediaServer.setMediaToServe(requireContext(), uri, "video/mp4")
-        PhoneTransferService.start(requireContext(), "Воспроизведение видео на ТВ: $name")
+        val fallbackMime = if (isAudioOnly) "audio/mpeg" else "video/mp4"
+        val (name, mime, _) = PhoneMediaServer.setMediaToServe(requireContext(), uri, fallbackMime)
+        val type = if (isAudioOnly) "audio" else "video"
+        PhoneTransferService.start(
+            requireContext(),
+            if (isAudioOnly) "Музыка на ТВ: $name" else "Видео со звуком на ТВ: $name"
+        )
         val url = PhoneMediaServer.buildMediaUrl(phoneIp)
-        TvClient.sendCastMedia("video", url, name, mime)
+        TvClient.sendCastMedia(type, url, name, mime)
+
+        slideshowUris = emptyList()
+        mediaCastActive = true
         binding.layoutSlideshowControls.visibility = View.GONE
+        binding.layoutCastPlayerControls.visibility = View.VISIBLE
         binding.btnStopCast.visibility = View.VISIBLE
-        Toast.makeText(requireContext(), "Видео запущено на ТВ по Wi-Fi (без копирования)", Toast.LENGTH_LONG).show()
+        Toast.makeText(
+            requireContext(),
+            if (isAudioOnly) "🎵 Музыка запущена на ТВ!" else "🎬 Видео со звуком запущено на ТВ (ExoPlayer)!",
+            Toast.LENGTH_LONG
+        ).show()
     }
 
     fun uploadUris(uris: List<Uri>) {

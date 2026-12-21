@@ -6,17 +6,30 @@
     android:orientation="vertical"
     android:padding="14dp">
 
+    <!-- Air Mouse (Gyroscope) Banner -->
+    <androidx.appcompat.widget.AppCompatButton
+        android:id="@+id/btnAirMouse"
+        android:layout_width="match_parent"
+        android:layout_height="44dp"
+        android:background="@drawable/bg_round_btn"
+        android:text="🪄 Аэромышь (Гироскоп): Выкл — нажмите для управления взмахом"
+        android:textAllCaps="false"
+        android:textColor="@color/accent_blue"
+        android:textSize="13sp"
+        android:textStyle="bold" />
+
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:text="Водите пальцем для курсора · Тап — клик · Правый край — прокрутка"
+        android:layout_marginTop="6dp"
+        android:text="Водите пальцем (или телефоном в режиме Аэромыши) · Тап — клик · 2 пальца — прокрутка"
         android:textColor="@color/text_secondary"
-        android:textSize="12sp" />
+        android:textSize="11sp" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
-        android:layout_marginTop="10dp"
+        android:layout_marginTop="8dp"
         android:layout_weight="1"
         android:orientation="horizontal">
 
@@ -74,7 +87,7 @@
             android:background="@drawable/bg_accent_btn"
             android:text="Клик (OK)"
             android:textAllCaps="false"
-            android:textColor="@color/text_primary" />
+            android:textColor="#FFFFFF" />
 
         <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/btnLongClick"

@@ -465,15 +465,26 @@ object TvClient {
     }
 
     fun sendKey(key: String) {
-        // Prefer official Google Android TV Remote v2 (hardware-level keys in ALL apps, zero permissions!)
-        if (AtvRemoteV2Client.isConnected() && AtvRemoteV2Client.sendKey(key)) {
+        if (AtvRemoteV2Client.isConnected() && AtvRemoteV2Client.sendKey(key, 3)) {
             return
         }
-        // Fallback to RemoteTV-TV companion service
         enqueue(JSONObject().apply {
             put("cmd", "KEY")
             put("key", key)
         })
+    }
+
+    fun sendKeyDirection(key: String, direction: Int) {
+        if (AtvRemoteV2Client.isConnected()) {
+            AtvRemoteV2Client.sendKey(key, direction)
+            return
+        }
+        if (direction == 1 || direction == 3) {
+            enqueue(JSONObject().apply {
+                put("cmd", "KEY")
+                put("key", key)
+            })
+        }
     }
 
     fun sendText(text: String, mode: String = "APPEND", submit: Boolean = false) {
@@ -521,18 +532,51 @@ object TvClient {
         enqueue(JSONObject().put("cmd", "OPEN_ACC_SETTINGS"))
     }
 
-    fun sendCastMedia(type: String, url: String, title: String, mime: String = "") {
+    fun sendCastMedia(type: String, url: String, title: String, mime: String = "", audioUrl: String = "") {
         enqueue(JSONObject().apply {
             put("cmd", "CAST_MEDIA")
             put("type", type)
             put("url", url)
+            put("audioUrl", audioUrl)
             put("title", title)
             put("mime", mime)
         })
     }
 
+    fun sendCastControl(control: String) {
+        enqueue(JSONObject().apply {
+            put("cmd", "CAST_CONTROL")
+            put("control", control)
+        })
+    }
+
     fun sendCastStop() {
         enqueue(JSONObject().put("cmd", "CAST_STOP"))
+    }
+
+    fun sendTvBanner(text: String) {
+        enqueue(JSONObject().apply {
+            put("cmd", "TV_BANNER")
+            put("text", text)
+        })
+    }
+
+    fun openUrlOnTv(url: String) {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return
+        val normalized = if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) {
+            trimmed
+        } else {
+            "https://$trimmed"
+        }
+        if (isConnected()) {
+            enqueue(JSONObject().apply {
+                put("cmd", "OPEN_URL")
+                put("url", normalized)
+            })
+        } else if (AtvRemoteV2Client.isConnected()) {
+            AtvRemoteV2Client.launchAppLink(normalized)
+        }
     }
 
     fun getLocalWifiIp(): String? {

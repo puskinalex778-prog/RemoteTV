@@ -1,5 +1,7 @@
 package com.tvlink.phone
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -8,12 +10,17 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.PixelFormat
 import android.hardware.display.DisplayManager
 import android.hardware.display.VirtualDisplay
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioPlaybackCaptureConfiguration
+import android.media.AudioRecord
 import android.media.ImageReader
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
@@ -25,6 +32,7 @@ import android.os.PowerManager
 import android.util.DisplayMetrics
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.ByteArrayOutputStream
@@ -36,6 +44,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Samsung (One UI 5/6/7)
  * - Xiaomi (MIUI / HyperOS)
  * - Stock Android 7..15 (strict Android 14+ foregroundServiceType="mediaProjection" ordering)
+ * Includes live system audio capture (Android 10+ AudioPlaybackCapture) for games & video!
  */
 class ScreenMirrorService : Service() {
 
@@ -45,6 +54,7 @@ class ScreenMirrorService : Service() {
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_RESULT_DATA = "result_data"
         const val EXTRA_QUALITY = "quality"
+        const val EXTRA_ENABLE_AUDIO = "enable_audio"
 
         private const val CHANNEL_ID = "remotetv_screen_mirror"
         private const val NOTIF_ID = 2002
@@ -52,12 +62,13 @@ class ScreenMirrorService : Service() {
         private val _isMirroring = MutableStateFlow(false)
         val isMirroring: StateFlow<Boolean> = _isMirroring
 
-        fun start(context: Context, resultCode: Int, data: Intent, quality: Int) {
+        fun start(context: Context, resultCode: Int, data: Intent, quality: Int, enableAudio: Boolean) {
             val intent = Intent(context, ScreenMirrorService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_RESULT_CODE, resultCode)
                 putExtra(EXTRA_RESULT_DATA, data)
                 putExtra(EXTRA_QUALITY, quality)
+                putExtra(EXTRA_ENABLE_AUDIO, enableAudio)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
@@ -80,6 +91,10 @@ class ScreenMirrorService : Service() {
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var wakeLock: PowerManager.WakeLock? = null
+
+    private val audioRunning = AtomicBoolean(false)
+    private var audioCaptureThread: Thread? = null
+    private var audioRecord: AudioRecord? = null
 
     private val processingFrame = AtomicBoolean(false)
     private var lastFrameMs = 0L
@@ -115,13 +130,14 @@ class ScreenMirrorService : Service() {
                 intent.getParcelableExtra(EXTRA_RESULT_DATA)
             }
             currentQuality = intent.getIntExtra(EXTRA_QUALITY, 1)
+            val enableAudio = intent.getBooleanExtra(EXTRA_ENABLE_AUDIO, true)
 
             if (resultCode != Activity.RESULT_OK || resultData == null) {
                 stopMirroringAndSelf()
                 return START_NOT_STICKY
             }
 
-            startCapture(resultCode, resultData)
+            startCapture(resultCode, resultData, enableAudio)
         }
         return START_NOT_STICKY
     }
@@ -129,7 +145,6 @@ class ScreenMirrorService : Service() {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         if (_isMirroring.value && mediaProjection != null) {
-            // Rebuild VirtualDisplay to match portrait <-> landscape rotation during games!
             recreateVirtualDisplay()
         }
     }
@@ -173,7 +188,7 @@ class ScreenMirrorService : Service() {
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_app_icon)
             .setContentTitle("Трансляция экрана на Android TV")
-            .setContentText("Идёт передача экрана по Wi-Fi · Нажмите Стоп для завершения")
+            .setContentText("Передача экрана и звука по Wi-Fi · Нажмите Стоп для завершения")
             .setContentIntent(openPi)
             .setOngoing(true)
             .addAction(0, "⏹ Стоп", stopPi)
@@ -186,7 +201,7 @@ class ScreenMirrorService : Service() {
         }
     }
 
-    private fun startCapture(resultCode: Int, data: Intent) {
+    private fun startCapture(resultCode: Int, data: Intent, enableAudio: Boolean) {
         cleanupCapture()
 
         try {
@@ -222,12 +237,88 @@ class ScreenMirrorService : Service() {
 
         recreateVirtualDisplay()
 
-        // Tell Android TV to open MediaViewerActivity in "mirror" mode
+        val audioStarted = if (enableAudio) startAudioPlaybackCapture(mp) else false
+
         val phoneIp = TvClient.getLocalWifiIp()
         if (!phoneIp.isNullOrBlank() && TvClient.isConnected()) {
             val mirrorUrl = PhoneMediaServer.buildMirrorUrl(phoneIp)
+            val audioUrl = if (audioStarted) PhoneMediaServer.buildMirrorAudioUrl(phoneIp) else ""
             val label = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-            TvClient.sendCastMedia("mirror", mirrorUrl, "Экран: $label", "multipart/x-mixed-replace")
+            TvClient.sendCastMedia(
+                type = "mirror",
+                url = mirrorUrl,
+                title = "Экран: $label",
+                mime = "multipart/x-mixed-replace",
+                audioUrl = audioUrl
+            )
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startAudioPlaybackCapture(mp: MediaProjection): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+
+        return try {
+            val sampleRate = 44100
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(8192)
+
+            val config = AudioPlaybackCaptureConfiguration.Builder(mp)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build()
+
+            val rec = AudioRecord.Builder()
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(minBuf * 2)
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return false
+            }
+
+            audioRecord = rec
+            audioRunning.set(true)
+            rec.startRecording()
+
+            audioCaptureThread = Thread {
+                val buf = ByteArray(4096)
+                try {
+                    while (audioRunning.get() && !Thread.currentThread().isInterrupted) {
+                        val n = rec.read(buf, 0, buf.size)
+                        if (n > 0) {
+                            PhoneMediaServer.pushMirrorAudio(buf.copyOf(n))
+                        } else if (n < 0) {
+                            break
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply {
+                name = "RemoteTV-AudioCapture"
+                isDaemon = true
+                start()
+            }
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
@@ -252,9 +343,9 @@ class ScreenMirrorService : Service() {
             else -> 68
         }
         val minFrameIntervalMs = when (currentQuality) {
-            0 -> 33L // up to 30 fps
-            2 -> 45L // up to ~22 fps HD
-            else -> 36L // up to ~28 fps
+            0 -> 33L
+            2 -> 45L
+            else -> 36L
         }
 
         val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
@@ -347,7 +438,6 @@ class ScreenMirrorService : Service() {
         }
 
         val scale = minOf(1.0f, maxSide.toFloat() / maxOf(realW, realH).toFloat())
-        // Align to multiples of 4 for hardware GPU buffer compatibility (Huawei Kirin / Samsung Exynos)
         captureWidth = ((realW * scale).toInt() and 3.inv()).coerceAtLeast(320)
         captureHeight = ((realH * scale).toInt() and 3.inv()).coerceAtLeast(320)
         captureDpi = (dpi * scale).toInt().coerceIn(120, 320)
@@ -366,6 +456,19 @@ class ScreenMirrorService : Service() {
 
     private fun cleanupCapture() {
         _isMirroring.value = false
+        audioRunning.set(false)
+        audioCaptureThread?.interrupt()
+        audioCaptureThread = null
+        try {
+            audioRecord?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            audioRecord?.release()
+        } catch (_: Exception) {
+        }
+        audioRecord = null
+
         PhoneMediaServer.setMirrorActive(false)
         try {
             virtualDisplay?.release()

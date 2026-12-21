@@ -463,13 +463,24 @@ object AtvRemoteV2Client {
         outgoingQueue.offer(payload)
     }
 
-    fun sendKey(keyName: String): Boolean {
+    fun sendKey(keyName: String, direction: Int = 3): Boolean {
         if (!isConnected()) return false
         val keyCode = mapKeyNameToAndroidKeyCode(keyName) ?: return false
         val msg = MiniProto.build {
             writeMessageField(10) {
                 writeVarintField(1, keyCode)
-                writeVarintField(2, 3)
+                writeVarintField(2, direction) // 1=START_LONG, 2=END_LONG, 3=SHORT
+            }
+        }
+        enqueueFrame(msg)
+        return true
+    }
+
+    fun launchAppLink(url: String): Boolean {
+        if (!isConnected() || url.isBlank()) return false
+        val msg = MiniProto.build {
+            writeMessageField(90) { // remote_app_link_launch_request
+                writeStringField(1, url)
             }
         }
         enqueueFrame(msg)
@@ -584,6 +595,15 @@ object AtvRemoteV2Client {
         "7" -> 14
         "8" -> 15
         "9" -> 16
+        "SLEEP" -> 223
+        "BTN_A" -> 96
+        "BTN_B" -> 97
+        "BTN_X" -> 99
+        "BTN_Y" -> 100
+        "BTN_L1" -> 102
+        "BTN_R1" -> 103
+        "BTN_START" -> 108
+        "BTN_SELECT" -> 109
         else -> null
     }
 

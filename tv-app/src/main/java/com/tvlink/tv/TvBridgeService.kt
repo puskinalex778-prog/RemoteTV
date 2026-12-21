@@ -464,12 +464,25 @@ class TvBridgeService : Service() {
                     "CAST_MEDIA" -> {
                         val type = msg.optString("type", "")
                         val url = msg.optString("url", "")
+                        val audioUrl = msg.optString("audioUrl", "")
                         val title = msg.optString("title", "Трансляция со смартфона")
                         val mime = msg.optString("mime", "")
                         if (type.isNotBlank() && url.isNotBlank()) {
                             postLog("Трансляция ($type): $title")
                             mainHandler.post {
-                                MediaViewerActivity.launch(applicationContext, type, url, title, mime)
+                                MediaViewerActivity.launch(applicationContext, type, url, title, mime, audioUrl)
+                            }
+                        }
+                    }
+                    "CAST_CONTROL" -> {
+                        val control = msg.optString("control", "")
+                        if (control.isNotBlank()) {
+                            mainHandler.post {
+                                val i = Intent(MediaViewerActivity.ACTION_CAST_CONTROL).apply {
+                                    setPackage(packageName)
+                                    putExtra(MediaViewerActivity.EXTRA_CONTROL_CMD, control)
+                                }
+                                sendBroadcast(i)
                             }
                         }
                     }
@@ -480,6 +493,45 @@ class TvBridgeService : Service() {
                                 setPackage(packageName)
                             }
                             sendBroadcast(stopIntent)
+                        }
+                    }
+                    "TV_BANNER" -> {
+                        val text = msg.optString("text", "")
+                        if (text.isNotBlank()) {
+                            postLog("Сообщение на экран: $text")
+                            TvBannerOverlay.show(applicationContext, text)
+                        }
+                    }
+                    "OPEN_URL" -> {
+                        val url = msg.optString("url", "").trim()
+                        if (url.isNotBlank()) {
+                            postLog("Открытие ссылки: $url")
+                            val lower = url.lowercase(Locale.ROOT)
+                            val isDirectStream = lower.endsWith(".mp4") || lower.endsWith(".mkv") ||
+                                lower.endsWith(".m3u8") || lower.endsWith(".webm") ||
+                                lower.endsWith(".mp3") || lower.endsWith(".flac") ||
+                                lower.contains(".m3u8?") || lower.contains(".mp4?")
+                            mainHandler.post {
+                                if (isDirectStream) {
+                                    val isAudio = lower.endsWith(".mp3") || lower.endsWith(".flac")
+                                    MediaViewerActivity.launch(
+                                        applicationContext,
+                                        if (isAudio) "audio" else "video",
+                                        url,
+                                        url.substringAfterLast('/').ifBlank { "Поток" },
+                                        ""
+                                    )
+                                } else {
+                                    try {
+                                        val viewIntent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        startActivity(viewIntent)
+                                    } catch (e: Exception) {
+                                        postLog("Не удалось открыть URL: ${e.message}")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

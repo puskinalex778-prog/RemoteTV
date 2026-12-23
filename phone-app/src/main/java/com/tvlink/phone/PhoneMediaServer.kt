@@ -154,6 +154,15 @@ object PhoneMediaServer {
     fun buildMirrorAudioUrl(phoneIp: String): String =
         "http://$phoneIp:${TvLinkProtocol.PHONE_CAST_PORT}/mirror-audio?t=${System.currentTimeMillis()}"
 
+    fun buildWebcamViewUrl(phoneIp: String): String =
+        "http://$phoneIp:${TvLinkProtocol.PHONE_CAST_PORT}/"
+
+    fun buildWebcamStreamUrl(phoneIp: String): String =
+        "http://$phoneIp:${TvLinkProtocol.PHONE_CAST_PORT}/webcam"
+
+    fun buildWebcamAudioUrl(phoneIp: String): String =
+        "http://$phoneIp:${TvLinkProtocol.PHONE_CAST_PORT}/webcam-audio?t=${System.currentTimeMillis()}"
+
     fun stop() {
         running.set(false)
         setMirrorActive(false)
@@ -189,9 +198,10 @@ object PhoneMediaServer {
             }
 
             when (path) {
+                "/", "/view" -> serveWebcamHtmlPage(output)
                 "/media" -> serveMedia(headers, output)
-                "/mirror" -> serveMirrorStream(socket, output)
-                "/mirror-audio" -> serveMirrorAudioStream(socket, output)
+                "/mirror", "/webcam" -> serveMirrorStream(socket, output)
+                "/mirror-audio", "/webcam-audio" -> serveMirrorAudioStream(socket, output)
                 else -> {
                     output.write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray())
                     output.flush()
@@ -204,6 +214,52 @@ object PhoneMediaServer {
             } catch (_: Exception) {
             }
         }
+    }
+
+    private fun serveWebcamHtmlPage(output: OutputStream) {
+        val html = """
+            <!DOCTYPE html>
+            <html lang="ru">
+            <head>
+              <meta charset="utf-8" />
+              <meta name="viewport" content="width=device-width,initial-scale=1" />
+              <title>RemoteTV — Веб-камера Wi-Fi</title>
+              <style>
+                * { box-sizing: border-box; margin: 0; padding: 0; }
+                body { background: #0b0f17; color: #f8fafc; font-family: system-ui, -apple-system, sans-serif; display: flex; flex-direction: column; height: 100vh; }
+                header { display: flex; align-items: center; justify-content: space-between; padding: 12px 18px; background: #141b26; border-bottom: 1px solid #293548; }
+                .badge { color: #22c55e; font-weight: 700; font-size: 13px; }
+                .hint { color: #94a3b8; font-size: 12px; }
+                main { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; background: #000; }
+                img { max-width: 100%; max-height: 100%; object-fit: contain; }
+                button { background: #2563eb; color: #fff; border: 0; border-radius: 8px; padding: 7px 14px; font-weight: 600; cursor: pointer; }
+              </style>
+            </head>
+            <body>
+              <header>
+                <div>
+                  <span class="badge">● LIVE — RemoteTV Веб-камера Wi-Fi</span>
+                  <div class="hint">Для OBS Studio используйте Media/Browser Source: <code>/webcam</code></div>
+                </div>
+                <button onclick="document.documentElement.requestFullscreen && document.documentElement.requestFullscreen()">На весь экран</button>
+              </header>
+              <main>
+                <img src="/webcam" alt="Wi-Fi Webcam Stream" />
+              </main>
+            </body>
+            </html>
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+
+        val header = buildString {
+            append("HTTP/1.1 200 OK\r\n")
+            append("Content-Type: text/html; charset=utf-8\r\n")
+            append("Content-Length: ${html.size}\r\n")
+            append("Cache-Control: no-cache\r\n")
+            append("Connection: close\r\n\r\n")
+        }
+        output.write(header.toByteArray(Charsets.US_ASCII))
+        output.write(html)
+        output.flush()
     }
 
     private fun serveMedia(headers: Map<String, String>, output: OutputStream) {

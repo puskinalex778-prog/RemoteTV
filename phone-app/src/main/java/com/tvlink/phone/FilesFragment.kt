@@ -2,6 +2,8 @@ package com.tvlink.phone
 
 import android.Manifest
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -39,6 +41,21 @@ class FilesFragment : Fragment() {
     private var slideshowUris: List<Uri> = emptyList()
     private var slideshowIndex: Int = 0
     private var mediaCastActive: Boolean = false
+    private var webcamFrontPref: Boolean = false
+    private var webcamMicPref: Boolean = true
+
+    private val webcamPermsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val camOk = perms[Manifest.permission.CAMERA] == true ||
+            ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+        if (camOk) {
+            startWebcamNow()
+        } else {
+            Toast.makeText(requireContext(), "Нужен доступ к камере для Wi-Fi веб-камеры", Toast.LENGTH_LONG).show()
+        }
+    }
 
     private val pickFilesLauncher = registerForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
@@ -231,6 +248,9 @@ class FilesFragment : Fragment() {
             if (ScreenMirrorService.isMirroring.value) {
                 ScreenMirrorService.stop(requireContext())
             }
+            if (WebcamService.state.value.active) {
+                WebcamService.stop(requireContext())
+            }
             TvClient.sendCastStop()
             PhoneTransferService.stop(requireContext())
             slideshowUris = emptyList()
@@ -239,6 +259,86 @@ class FilesFragment : Fragment() {
             binding.layoutCastPlayerControls.visibility = View.GONE
             binding.btnStopCast.visibility = View.GONE
             Toast.makeText(requireContext(), "Показ на ТВ остановлен", Toast.LENGTH_SHORT).show()
+        }
+
+        // ---- Wi-Fi Webcam Controls ----
+        binding.btnToggleWebcam.setOnClickListener {
+            if (WebcamService.state.value.active) {
+                WebcamService.stop(requireContext())
+                Toast.makeText(requireContext(), "Веб-камера Wi-Fi остановлена", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val phoneIp = TvClient.getLocalWifiIp()
+            if (phoneIp.isNullOrBlank()) {
+                Toast.makeText(requireContext(), "Подключите смартфон к Wi-Fi", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val needPerms = mutableListOf<String>()
+            if (ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                needPerms.add(Manifest.permission.CAMERA)
+            }
+            if (webcamMicPref && ContextCompat.checkSelfPermission(requireContext(), Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+                needPerms.add(Manifest.permission.RECORD_AUDIO)
+            }
+            if (needPerms.isNotEmpty()) {
+                webcamPermsLauncher.launch(needPerms.toTypedArray())
+            } else {
+                startWebcamNow()
+            }
+        }
+
+        binding.btnWebcamSwitch.setOnClickListener {
+            if (WebcamService.state.value.active) {
+                WebcamService.switchCamera(requireContext())
+            } else {
+                webcamFrontPref = !webcamFrontPref
+                binding.btnWebcamSwitch.text = if (webcamFrontPref) "🔄 Фронт" else "🔄 Тыл"
+            }
+        }
+
+        binding.btnWebcamTorch.setOnClickListener {
+            if (WebcamService.state.value.active) {
+                WebcamService.toggleTorch(requireContext())
+            } else {
+                Toast.makeText(requireContext(), "Сначала включите веб-камеру", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnWebcamMic.setOnClickListener {
+            webcamMicPref = !webcamMicPref
+            binding.btnWebcamMic.text = if (webcamMicPref) "🎙 Мик: Вкл" else "🔇 Мик: Выкл"
+            binding.btnWebcamMic.setTextColor(
+                ContextCompat.getColor(
+                    requireContext(),
+                    if (webcamMicPref) R.color.status_ok else R.color.text_secondary
+                )
+            )
+            if (WebcamService.state.value.active) {
+                Toast.makeText(requireContext(), "Перезапустите камеру для смены микрофона", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnWebcamToTv.setOnClickListener {
+            if (!WebcamService.state.value.active) {
+                Toast.makeText(requireContext(), "Сначала включите веб-камеру Wi-Fi", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (!ensureConnected()) return@setOnClickListener
+            WebcamService.castToTv(requireContext())
+            Toast.makeText(requireContext(), "Веб-камера выведена на Android TV!", Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnCopyWebcamUrl.setOnClickListener {
+            val st = WebcamService.state.value
+            if (st.viewUrl.isNotBlank()) {
+                val cm = requireContext().getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("RemoteTV Webcam", st.viewUrl))
+                Toast.makeText(
+                    requireContext(),
+                    "Скопировано: ${st.viewUrl} (OBS: ${st.streamUrl})",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
 
         binding.btnPickAndSend.setOnClickListener {
@@ -256,6 +356,24 @@ class FilesFragment : Fragment() {
 
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    WebcamService.state.collect { ws ->
+                        if (ws.active) {
+                            binding.btnToggleWebcam.setBackgroundResource(R.drawable.bg_accent_btn)
+                            binding.btnToggleWebcam.text = "⏹ Остановить веб-камеру Wi-Fi"
+                            binding.btnWebcamSwitch.text = if (ws.useFrontCamera) "🔄 Фронт" else "🔄 Тыл"
+                            binding.btnWebcamTorch.text = if (ws.torchOn) "🔦 Вкл" else "🔦 Свет"
+                            binding.layoutWebcamUrl.visibility = View.VISIBLE
+                            binding.tvWebcamUrl.text = "Браузер: ${ws.viewUrl}\nOBS: ${ws.streamUrl}"
+                        } else {
+                            binding.btnToggleWebcam.setBackgroundResource(R.drawable.bg_round_btn)
+                            binding.btnToggleWebcam.text = "📷 Включить веб-камеру Wi-Fi"
+                            binding.btnWebcamSwitch.text = if (webcamFrontPref) "🔄 Фронт" else "🔄 Тыл"
+                            binding.btnWebcamTorch.text = "🔦 Свет"
+                            binding.layoutWebcamUrl.visibility = View.GONE
+                        }
+                    }
+                }
                 launch {
                     ScreenMirrorService.isMirroring.collect { active ->
                         if (active) {
@@ -307,6 +425,24 @@ class FilesFragment : Fragment() {
                 }
             }
         }
+    }
+
+    private fun startWebcamNow() {
+        val quality = PhonePrefs.getMirrorQuality(requireContext())
+        WebcamService.start(
+            context = requireContext(),
+            frontCamera = webcamFrontPref,
+            enableMic = webcamMicPref,
+            quality = quality,
+            autoCastToTv = TvClient.isConnected()
+        )
+        val ip = TvClient.getLocalWifiIp().orEmpty()
+        val msg = if (TvClient.isConnected()) {
+            "📷 Веб-камера запущена на ТВ и доступна по http://$ip:45895/"
+        } else {
+            "📷 Веб-камера запущена! Откройте на ПК: http://$ip:45895/"
+        }
+        Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
     }
 
     private fun launchScreenCapturePrompt() {

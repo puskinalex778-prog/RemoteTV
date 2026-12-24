@@ -11,6 +11,48 @@
         android:orientation="vertical"
         android:padding="14dp">
 
+        <!-- Compact Sub-Tab Switcher: Cast & Webcam vs Files -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginBottom="10dp"
+            android:background="@drawable/bg_card"
+            android:orientation="horizontal"
+            android:padding="4dp">
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnSubTabCast"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_marginEnd="4dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_accent_btn"
+                android:text="📺 Каст и Камера"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/btnSubTabFiles"
+                android:layout_width="0dp"
+                android:layout_height="38dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_round_btn"
+                android:text="📂 Файлы на ТВ"
+                android:textAllCaps="false"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- SECTION 1: Cast, Screen Mirroring, Webcam & Battery Hint -->
+        <LinearLayout
+            android:id="@+id/layoutCastSection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
         <!-- Screen Mirroring & Media Cast Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -48,7 +90,7 @@
                 android:textSize="14sp"
                 android:textStyle="bold" />
 
-            <!-- Mirror Quality + Audio Toggle + System Cast -->
+            <!-- Mirror Quality + Codec + Audio + System Cast -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -56,40 +98,53 @@
                 android:orientation="horizontal">
 
                 <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnMirrorCodec"
+                    android:layout_width="0dp"
+                    android:layout_height="38dp"
+                    android:layout_marginEnd="5dp"
+                    android:layout_weight="1.05"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="⚡ H.264"
+                    android:textAllCaps="false"
+                    android:textColor="@color/status_ok"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnMirrorQuality"
                     android:layout_width="0dp"
                     android:layout_height="38dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_round_btn"
                     android:text="720p"
                     android:textAllCaps="false"
                     android:textColor="@color/accent_blue"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
 
                 <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnMirrorAudio"
                     android:layout_width="0dp"
                     android:layout_height="38dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1.05"
                     android:background="@drawable/bg_round_btn"
                     android:text="🔊 Звук: Вкл"
                     android:textAllCaps="false"
                     android:textColor="@color/status_ok"
-                    android:textSize="12sp"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
 
                 <androidx.appcompat.widget.AppCompatButton
                     android:id="@+id/btnSystemCast"
                     android:layout_width="0dp"
                     android:layout_height="38dp"
-                    android:layout_weight="1"
+                    android:layout_weight="0.95"
                     android:background="@drawable/bg_round_btn"
                     android:text="📡 Miracast"
                     android:textAllCaps="false"
                     android:textColor="@color/text_primary"
-                    android:textSize="12sp" />
+                    android:textSize="11sp" />
             </LinearLayout>
 
             <!-- Photo, Video & Music Cast Row -->
@@ -383,6 +438,74 @@
             </LinearLayout>
         </LinearLayout>
 
+        <!-- Manufacturer-Aware Battery Optimization Helper Card -->
+        <LinearLayout
+            android:id="@+id/cardBatteryHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:id="@+id/tvBatteryBrandTitle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="🔋 Энергосбережение"
+                android:textColor="#FACC15"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvBatteryHintBody"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnOpenBatterySettings"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_marginEnd="8dp"
+                    android:layout_weight="1.4"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="⚙ Открыть настройки батареи"
+                    android:textAllCaps="false"
+                    android:textColor="@color/accent_blue"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/btnDismissBatteryHint"
+                    android:layout_width="0dp"
+                    android:layout_height="34dp"
+                    android:layout_weight="0.6"
+                    android:background="@drawable/bg_round_btn"
+                    android:text="Скрыть"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+        </LinearLayout>
+        </LinearLayout>
+
+        <!-- SECTION 2: File Transfer & TV Storage -->
+        <LinearLayout
+            android:id="@+id/layoutFilesSection"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+
         <!-- File Upload Action Card -->
         <LinearLayout
             android:layout_width="match_parent"
@@ -527,5 +650,6 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:nestedScrollingEnabled="false" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

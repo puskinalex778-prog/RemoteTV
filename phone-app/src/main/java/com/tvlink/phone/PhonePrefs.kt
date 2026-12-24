@@ -2,6 +2,13 @@ package com.tvlink.phone
 
 import android.content.Context
 import org.json.JSONArray
+import org.json.JSONObject
+
+data class SavedTvEntry(
+    val name: String,
+    val ip: String,
+    val pin: String
+)
 
 object PhonePrefs {
     private const val PREFS_NAME = "tvlink_phone_prefs"
@@ -13,12 +20,33 @@ object PhonePrefs {
     private const val KEY_PAIRED_PREFIX = "atv_paired_"
     private const val KEY_MIRROR_QUALITY = "mirror_quality" // 0=Fast(480p), 1=Balanced(720p), 2=HD(1080p)
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
+    private const val KEY_MIRROR_H264 = "mirror_h264"
+    private const val KEY_FAVORITE_APPS = "favorite_tv_apps"
+    private const val KEY_SAVED_TVS = "saved_tvs"
+    private const val KEY_BATTERY_HINT_DISMISSED = "battery_hint_dismissed"
+
+    private fun prefs(context: Context) =
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
     fun isMirrorAudioEnabled(context: Context): Boolean =
         prefs(context).getBoolean(KEY_MIRROR_AUDIO, true)
 
     fun setMirrorAudioEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_MIRROR_AUDIO, enabled).apply()
+    }
+
+    fun isMirrorH264Enabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_MIRROR_H264, true)
+
+    fun setMirrorH264Enabled(context: Context, enabled: Boolean) {
+        prefs(context).edit().putBoolean(KEY_MIRROR_H264, enabled).apply()
+    }
+
+    fun isBatteryHintDismissed(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_BATTERY_HINT_DISMISSED, false)
+
+    fun setBatteryHintDismissed(context: Context, dismissed: Boolean) {
+        prefs(context).edit().putBoolean(KEY_BATTERY_HINT_DISMISSED, dismissed).apply()
     }
 
     fun isPairedForIp(context: Context, ip: String): Boolean =
@@ -35,9 +63,6 @@ object PhonePrefs {
         prefs(context).edit().putInt(KEY_MIRROR_QUALITY, quality.coerceIn(0, 2)).apply()
     }
 
-    private fun prefs(context: Context) =
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-
     fun getLastIp(context: Context): String =
         prefs(context).getString(KEY_LAST_IP, "") ?: ""
 
@@ -53,6 +78,90 @@ object PhonePrefs {
             .putString(KEY_LAST_PIN, pin)
             .putString(KEY_PIN_PREFIX + ip, pin)
             .apply()
+    }
+
+    // ---- Saved TVs (Multi-TV quick switching) ----
+
+    fun getSavedTvs(context: Context): List<SavedTvEntry> {
+        val raw = prefs(context).getString(KEY_SAVED_TVS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val ip = o.optString("ip", "")
+                    if (ip.isBlank()) continue
+                    add(
+                        SavedTvEntry(
+                            name = o.optString("name", ip).ifBlank { ip },
+                            ip = ip,
+                            pin = o.optString("pin", "")
+                        )
+                    )
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun saveTvEntry(context: Context, name: String, ip: String, pin: String) {
+        val cleanIp = ip.trim()
+        if (cleanIp.isBlank()) return
+        val list = getSavedTvs(context).toMutableList()
+        list.removeAll { it.ip == cleanIp }
+        list.add(0, SavedTvEntry(name.ifBlank { cleanIp }, cleanIp, pin.trim()))
+        while (list.size > 8) list.removeAt(list.lastIndex)
+        val arr = JSONArray()
+        for (tv in list) {
+            arr.put(JSONObject().apply {
+                put("name", tv.name)
+                put("ip", tv.ip)
+                put("pin", tv.pin)
+            })
+        }
+        prefs(context).edit().putString(KEY_SAVED_TVS, arr.toString()).apply()
+    }
+
+    // ---- Favorite Apps on Remote screen ----
+
+    fun getFavoriteApps(context: Context): List<TvAppItem> {
+        val raw = prefs(context).getString(KEY_FAVORITE_APPS, null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val pkg = o.optString("pkg", "")
+                    if (pkg.isBlank()) continue
+                    add(TvAppItem(name = o.optString("name", pkg), pkg = pkg))
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun isFavoriteApp(context: Context, pkg: String): Boolean =
+        getFavoriteApps(context).any { it.pkg == pkg }
+
+    fun toggleFavoriteApp(context: Context, app: TvAppItem): Boolean {
+        val list = getFavoriteApps(context).toMutableList()
+        val existed = list.removeAll { it.pkg == app.pkg }
+        val added = !existed
+        if (added) {
+            list.add(0, app)
+            while (list.size > 6) list.removeAt(list.lastIndex)
+        }
+        val arr = JSONArray()
+        for (item in list) {
+            arr.put(JSONObject().apply {
+                put("name", item.name)
+                put("pkg", item.pkg)
+            })
+        }
+        prefs(context).edit().putString(KEY_FAVORITE_APPS, arr.toString()).apply()
+        return added
     }
 
     fun getSensitivity(context: Context): Float =

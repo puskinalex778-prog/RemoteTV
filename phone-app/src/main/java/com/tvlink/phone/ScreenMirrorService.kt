@@ -22,17 +22,23 @@ import android.media.AudioFormat
 import android.media.AudioPlaybackCaptureConfiguration
 import android.media.AudioRecord
 import android.media.ImageReader
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.DisplayMetrics
+import android.view.Surface
 import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.tvlink.shared.TvLinkProtocol
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import java.io.ByteArrayOutputStream
@@ -43,8 +49,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - Huawei (EMUI / HarmonyOS)
  * - Samsung (One UI 5/6/7)
  * - Xiaomi (MIUI / HyperOS)
- * - Stock Android 7..15 (strict Android 14+ foregroundServiceType="mediaProjection" ordering)
- * Includes live system audio capture (Android 10+ AudioPlaybackCapture) for games & video!
+ * - Stock Android 7..15
+ *
+ * Uses Hardware H.264 (MediaCodec Surface input) up to 60 FPS for games with ultra-low latency
+ * and automatic MJPEG fallback for maximum compatibility.
+ * Also captures live system audio (Android 10+ AudioPlaybackCapture).
  */
 class ScreenMirrorService : Service() {
 
@@ -61,6 +70,9 @@ class ScreenMirrorService : Service() {
 
         private val _isMirroring = MutableStateFlow(false)
         val isMirroring: StateFlow<Boolean> = _isMirroring
+
+        private val _activeCodecLabel = MutableStateFlow("")
+        val activeCodecLabel: StateFlow<String> = _activeCodecLabel
 
         fun start(context: Context, resultCode: Int, data: Intent, quality: Int, enableAudio: Boolean) {
             val intent = Intent(context, ScreenMirrorService::class.java).apply {
@@ -88,6 +100,11 @@ class ScreenMirrorService : Service() {
     private var mediaProjection: MediaProjection? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var imageReader: ImageReader? = null
+    private var mediaCodec: MediaCodec? = null
+    private var codecInputSurface: Surface? = null
+    private var drainThread: Thread? = null
+    private val drainRunning = AtomicBoolean(false)
+
     private var captureThread: HandlerThread? = null
     private var captureHandler: Handler? = null
     private var wakeLock: PowerManager.WakeLock? = null
@@ -99,6 +116,7 @@ class ScreenMirrorService : Service() {
     private val processingFrame = AtomicBoolean(false)
     private var lastFrameMs = 0L
     private var currentQuality = 1
+    private var usingH264 = false
     private var captureWidth = 720
     private var captureHeight = 1280
     private var captureDpi = 240
@@ -118,8 +136,6 @@ class ScreenMirrorService : Service() {
         }
 
         if (intent?.action == ACTION_START) {
-            // CRITICAL for Android 14+, Samsung One UI 6+, Huawei HarmonyOS:
-            // Must enter foreground with FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION BEFORE getMediaProjection()!
             startForegroundMediaProjection()
 
             val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
@@ -188,7 +204,7 @@ class ScreenMirrorService : Service() {
         val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_app_icon)
             .setContentTitle("Трансляция экрана на Android TV")
-            .setContentText("Передача экрана и звука по Wi-Fi · Нажмите Стоп для завершения")
+            .setContentText("H.264 60 FPS / Wi-Fi · Нажмите Стоп для завершения")
             .setContentIntent(openPi)
             .setOngoing(true)
             .addAction(0, "⏹ Стоп", stopPi)
@@ -227,7 +243,6 @@ class ScreenMirrorService : Service() {
         captureThread = HandlerThread("RemoteTV-ScreenCapture").apply { start() }
         captureHandler = Handler(captureThread!!.looper)
 
-        // CRITICAL on Android 14+: registerCallback MUST happen before createVirtualDisplay()
         mp.registerCallback(projectionCallback, captureHandler)
         mediaProjection = mp
 
@@ -235,94 +250,213 @@ class ScreenMirrorService : Service() {
         PhoneMediaServer.setMirrorActive(true)
         _isMirroring.value = true
 
-        recreateVirtualDisplay()
+        val wantH264 = PhonePrefs.isMirrorH264Enabled(applicationContext)
+        usingH264 = if (wantH264) startH264Pipeline() else false
+        if (!usingH264) {
+            _activeCodecLabel.value = "MJPEG"
+            startMjpegPipeline()
+        } else {
+            _activeCodecLabel.value = "H.264 60fps"
+        }
 
         val audioStarted = if (enableAudio) startAudioPlaybackCapture(mp) else false
 
         val phoneIp = TvClient.getLocalWifiIp()
         if (!phoneIp.isNullOrBlank() && TvClient.isConnected()) {
-            val mirrorUrl = PhoneMediaServer.buildMirrorUrl(phoneIp)
             val audioUrl = if (audioStarted) PhoneMediaServer.buildMirrorAudioUrl(phoneIp) else ""
             val label = "${Build.MANUFACTURER} ${Build.MODEL}".trim()
-            TvClient.sendCastMedia(
-                type = "mirror",
-                url = mirrorUrl,
-                title = "Экран: $label",
-                mime = "multipart/x-mixed-replace",
-                audioUrl = audioUrl
-            )
+            if (usingH264) {
+                val h264Url = "h264://$phoneIp:${TvLinkProtocol.PHONE_H264_PORT}"
+                TvClient.sendCastMedia(
+                    type = "h264",
+                    url = h264Url,
+                    title = "Экран: $label (H.264)",
+                    mime = "video/avc",
+                    audioUrl = audioUrl
+                )
+            } else {
+                val mirrorUrl = PhoneMediaServer.buildMirrorUrl(phoneIp)
+                TvClient.sendCastMedia(
+                    type = "mirror",
+                    url = mirrorUrl,
+                    title = "Экран: $label",
+                    mime = "multipart/x-mixed-replace",
+                    audioUrl = audioUrl
+                )
+            }
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun startAudioPlaybackCapture(mp: MediaProjection): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-            != PackageManager.PERMISSION_GRANTED
-        ) {
-            return false
+    private fun recreateVirtualDisplay() {
+        if (usingH264) {
+            stopH264Pipeline()
+            val ok = startH264Pipeline()
+            if (!ok) {
+                usingH264 = false
+                _activeCodecLabel.value = "MJPEG"
+                startMjpegPipeline()
+            }
+        } else {
+            startMjpegPipeline()
+        }
+    }
+
+    private fun startH264Pipeline(): Boolean {
+        val mp = mediaProjection ?: return false
+        computeTargetDimensions(forH264 = true)
+
+        val bitrate = when (currentQuality) {
+            0 -> 2_200_000   // 480p Fast / Games
+            2 -> 7_500_000   // 1080p HD
+            else -> 4_500_000 // 720p Balanced
+        }
+        val targetFps = when (currentQuality) {
+            0 -> 60
+            2 -> 45
+            else -> 60
         }
 
         return try {
-            val sampleRate = 44100
-            val minBuf = AudioRecord.getMinBufferSize(
-                sampleRate,
-                AudioFormat.CHANNEL_IN_STEREO,
-                AudioFormat.ENCODING_PCM_16BIT
-            ).coerceAtLeast(8192)
+            H264StreamServer.updateDimensions(captureWidth, captureHeight)
+            H264StreamServer.start(onClientConnected = { requestSyncFrame() })
 
-            val config = AudioPlaybackCaptureConfiguration.Builder(mp)
-                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
-                .addMatchingUsage(AudioAttributes.USAGE_GAME)
-                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
-                .build()
-
-            val fmt = AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                .setSampleRate(sampleRate)
-                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
-                .build()
-
-            val rec = AudioRecord.Builder()
-                .setAudioFormat(fmt)
-                .setBufferSizeInBytes(minBuf * 2)
-                .setAudioPlaybackCaptureConfig(config)
-                .build()
-
-            if (rec.state != AudioRecord.STATE_INITIALIZED) {
-                rec.release()
-                return false
+            val format = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, captureWidth, captureHeight).apply {
+                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                setInteger(MediaFormat.KEY_FRAME_RATE, targetFps)
+                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+                setInteger(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 100_000)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                }
             }
 
-            audioRecord = rec
-            audioRunning.set(true)
-            rec.startRecording()
+            val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+            encoder.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+            val surface = encoder.createInputSurface()
+            encoder.start()
 
-            audioCaptureThread = Thread {
-                val buf = ByteArray(4096)
-                try {
-                    while (audioRunning.get() && !Thread.currentThread().isInterrupted) {
-                        val n = rec.read(buf, 0, buf.size)
-                        if (n > 0) {
-                            PhoneMediaServer.pushMirrorAudio(buf.copyOf(n))
-                        } else if (n < 0) {
-                            break
+            mediaCodec = encoder
+            codecInputSurface = surface
+
+            virtualDisplay = mp.createVirtualDisplay(
+                "RemoteTV-H264",
+                captureWidth,
+                captureHeight,
+                captureDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                surface,
+                null,
+                captureHandler
+            )
+
+            drainRunning.set(true)
+            drainThread = Thread {
+                val info = MediaCodec.BufferInfo()
+                while (drainRunning.get() && !Thread.currentThread().isInterrupted) {
+                    val idx = try {
+                        encoder.dequeueOutputBuffer(info, 15_000L)
+                    } catch (_: Exception) {
+                        break
+                    }
+                    if (idx >= 0) {
+                        try {
+                            val buf = encoder.getOutputBuffer(idx)
+                            if (buf != null && info.size > 0) {
+                                buf.position(info.offset)
+                                buf.limit(info.offset + info.size)
+                                val data = ByteArray(info.size)
+                                buf.get(data)
+                                var flags = 0
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0) {
+                                    flags = flags or H264StreamServer.FLAG_CONFIG
+                                }
+                                if ((info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0) {
+                                    flags = flags or H264StreamServer.FLAG_KEYFRAME
+                                }
+                                H264StreamServer.broadcastFrame(captureWidth, captureHeight, flags, data)
+                            }
+                        } finally {
+                            try {
+                                encoder.releaseOutputBuffer(idx, false)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } else if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        val outFmt = encoder.outputFormat
+                        val csd0 = outFmt.getByteBuffer("csd-0")
+                        val csd1 = outFmt.getByteBuffer("csd-1")
+                        if (csd0 != null) {
+                            val out = ByteArrayOutputStream()
+                            val b0 = ByteArray(csd0.remaining())
+                            csd0.duplicate().get(b0)
+                            out.write(b0)
+                            if (csd1 != null) {
+                                val b1 = ByteArray(csd1.remaining())
+                                csd1.duplicate().get(b1)
+                                out.write(b1)
+                            }
+                            H264StreamServer.broadcastFrame(
+                                captureWidth,
+                                captureHeight,
+                                H264StreamServer.FLAG_CONFIG,
+                                out.toByteArray()
+                            )
                         }
                     }
-                } catch (_: Exception) {
                 }
             }.apply {
-                name = "RemoteTV-AudioCapture"
+                name = "RemoteTV-H264Drain"
                 isDaemon = true
                 start()
             }
             true
         } catch (_: Exception) {
+            stopH264Pipeline()
             false
         }
     }
 
-    private fun recreateVirtualDisplay() {
+    private fun requestSyncFrame() {
+        try {
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            mediaCodec?.setParameters(params)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun stopH264Pipeline() {
+        drainRunning.set(false)
+        drainThread?.interrupt()
+        drainThread = null
+        try {
+            virtualDisplay?.release()
+        } catch (_: Exception) {
+        }
+        virtualDisplay = null
+        try {
+            mediaCodec?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            mediaCodec?.release()
+        } catch (_: Exception) {
+        }
+        mediaCodec = null
+        try {
+            codecInputSurface?.release()
+        } catch (_: Exception) {
+        }
+        codecInputSurface = null
+        H264StreamServer.stop()
+    }
+
+    private fun startMjpegPipeline() {
         val mp = mediaProjection ?: return
         val handler = captureHandler ?: return
 
@@ -335,7 +469,7 @@ class ScreenMirrorService : Service() {
         } catch (_: Exception) {
         }
 
-        computeTargetDimensions()
+        computeTargetDimensions(forH264 = false)
 
         val jpegQuality = when (currentQuality) {
             0 -> 58
@@ -408,7 +542,75 @@ class ScreenMirrorService : Service() {
         )
     }
 
-    private fun computeTargetDimensions() {
+    @SuppressLint("MissingPermission")
+    private fun startAudioPlaybackCapture(mp: MediaProjection): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+
+        return try {
+            val sampleRate = 44100
+            val minBuf = AudioRecord.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_IN_STEREO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(8192)
+
+            val config = AudioPlaybackCaptureConfiguration.Builder(mp)
+                .addMatchingUsage(AudioAttributes.USAGE_MEDIA)
+                .addMatchingUsage(AudioAttributes.USAGE_GAME)
+                .addMatchingUsage(AudioAttributes.USAGE_UNKNOWN)
+                .build()
+
+            val fmt = AudioFormat.Builder()
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(sampleRate)
+                .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                .build()
+
+            val rec = AudioRecord.Builder()
+                .setAudioFormat(fmt)
+                .setBufferSizeInBytes(minBuf * 2)
+                .setAudioPlaybackCaptureConfig(config)
+                .build()
+
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return false
+            }
+
+            audioRecord = rec
+            audioRunning.set(true)
+            rec.startRecording()
+
+            audioCaptureThread = Thread {
+                val buf = ByteArray(4096)
+                try {
+                    while (audioRunning.get() && !Thread.currentThread().isInterrupted) {
+                        val n = rec.read(buf, 0, buf.size)
+                        if (n > 0) {
+                            PhoneMediaServer.pushMirrorAudio(buf.copyOf(n))
+                        } else if (n < 0) {
+                            break
+                        }
+                    }
+                } catch (_: Exception) {
+                }
+            }.apply {
+                name = "RemoteTV-AudioCapture"
+                isDaemon = true
+                start()
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun computeTargetDimensions(forH264: Boolean) {
         val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         var realW = 1080
         var realH = 1920
@@ -431,16 +633,26 @@ class ScreenMirrorService : Service() {
         } catch (_: Exception) {
         }
 
-        val maxSide = when (currentQuality) {
-            0 -> 720
-            2 -> 1280
-            else -> 960
+        val maxSide = if (forH264) {
+            when (currentQuality) {
+                0 -> 854   // 480p 60fps
+                2 -> 1920  // 1080p HD
+                else -> 1280 // 720p 60fps
+            }
+        } else {
+            when (currentQuality) {
+                0 -> 720
+                2 -> 1280
+                else -> 960
+            }
         }
 
         val scale = minOf(1.0f, maxSide.toFloat() / maxOf(realW, realH).toFloat())
-        captureWidth = ((realW * scale).toInt() and 3.inv()).coerceAtLeast(320)
-        captureHeight = ((realH * scale).toInt() and 3.inv()).coerceAtLeast(320)
-        captureDpi = (dpi * scale).toInt().coerceIn(120, 320)
+        // Align to multiples of 16 for universal hardware H.264 encoder compatibility (Kirin/Exynos/Snapdragon)
+        val mask = if (forH264) 15.inv() else 3.inv()
+        captureWidth = ((realW * scale).toInt() and mask).coerceAtLeast(320)
+        captureHeight = ((realH * scale).toInt() and mask).coerceAtLeast(320)
+        captureDpi = (dpi * scale).toInt().coerceIn(120, 360)
     }
 
     private fun stopMirroringAndSelf() {
@@ -456,6 +668,7 @@ class ScreenMirrorService : Service() {
 
     private fun cleanupCapture() {
         _isMirroring.value = false
+        _activeCodecLabel.value = ""
         audioRunning.set(false)
         audioCaptureThread?.interrupt()
         audioCaptureThread = null
@@ -469,6 +682,7 @@ class ScreenMirrorService : Service() {
         }
         audioRecord = null
 
+        stopH264Pipeline()
         PhoneMediaServer.setMirrorActive(false)
         try {
             virtualDisplay?.release()

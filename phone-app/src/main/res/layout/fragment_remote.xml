@@ -65,6 +65,22 @@
                 android:textSize="16sp" />
         </LinearLayout>
 
+        <!-- Favorite Apps Quick Launch Bar (populated from Apps tab star button) -->
+        <HorizontalScrollView
+            android:id="@+id/scrollFavApps"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:scrollbars="none"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/layoutFavApps"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal" />
+        </HorizontalScrollView>
+
         <!-- Power, Menu, Mute, Numpad Row -->
         <LinearLayout
             android:layout_width="match_parent"

@@ -8,6 +8,7 @@ object TvLinkProtocol {
     const val TCP_CONTROL_PORT = 45891
     const val HTTP_FILE_PORT = 45892
     const val PHONE_CAST_PORT = 45895
+    const val PHONE_H264_PORT = 45896
 
     const val QR_SCHEME = "remotetv://connect"
 

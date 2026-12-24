@@ -140,7 +140,21 @@ class FilesFragment : Fragment() {
         binding.rvRemoteFiles.adapter = filesAdapter
 
         updateQualityLabel()
+        updateCodecLabel()
         updateAudioToggleLabel()
+        setupSubTabs()
+        setupBatteryHintCard()
+
+        binding.btnMirrorCodec.setOnClickListener {
+            val next = !PhonePrefs.isMirrorH264Enabled(requireContext())
+            PhonePrefs.setMirrorH264Enabled(requireContext(), next)
+            updateCodecLabel()
+            Toast.makeText(
+                requireContext(),
+                if (next) "Включён аппаратный H.264 (до 60 FPS для игр)" else "Включён режим совместимости MJPEG",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
 
         binding.btnScreenMirror.setOnClickListener {
             if (ScreenMirrorService.isMirroring.value) {
@@ -414,6 +428,7 @@ class FilesFragment : Fragment() {
                             refreshRemoteFiles()
                             val pending = (activity as? MainActivity)?.consumePendingShareUris().orEmpty()
                             if (pending.isNotEmpty()) {
+                                binding.btnSubTabFiles.performClick()
                                 uploadUris(pending)
                             }
                         } else {
@@ -455,6 +470,63 @@ class FilesFragment : Fragment() {
                 "Система не разрешила захват экрана: ${e.localizedMessage}",
                 Toast.LENGTH_LONG
             ).show()
+        }
+    }
+
+    private fun setupSubTabs() {
+        fun showCastTab(showCast: Boolean) {
+            binding.layoutCastSection.visibility = if (showCast) View.VISIBLE else View.GONE
+            binding.layoutFilesSection.visibility = if (showCast) View.GONE else View.VISIBLE
+
+            binding.btnSubTabCast.setBackgroundResource(
+                if (showCast) R.drawable.bg_accent_btn else R.drawable.bg_round_btn
+            )
+            binding.btnSubTabCast.setTextColor(
+                if (showCast) 0xFFFFFFFF.toInt() else ContextCompat.getColor(requireContext(), R.color.text_secondary)
+            )
+            binding.btnSubTabFiles.setBackgroundResource(
+                if (!showCast) R.drawable.bg_accent_btn else R.drawable.bg_round_btn
+            )
+            binding.btnSubTabFiles.setTextColor(
+                if (!showCast) 0xFFFFFFFF.toInt() else ContextCompat.getColor(requireContext(), R.color.text_secondary)
+            )
+        }
+
+        binding.btnSubTabCast.setOnClickListener { showCastTab(true) }
+        binding.btnSubTabFiles.setOnClickListener { showCastTab(false) }
+        showCastTab(true)
+    }
+
+    private fun setupBatteryHintCard() {
+        val ctx = requireContext()
+        if (PhonePrefs.isBatteryHintDismissed(ctx) ||
+            BatteryOptimizationHelper.isIgnoringBatteryOptimizations(ctx)
+        ) {
+            binding.cardBatteryHint.visibility = View.GONE
+            return
+        }
+        val hint = BatteryOptimizationHelper.getBrandHint()
+        binding.tvBatteryBrandTitle.text = "🔋 Энергосбережение: ${hint.brandTitle}"
+        binding.tvBatteryHintBody.text = hint.instruction
+        binding.cardBatteryHint.visibility = View.VISIBLE
+
+        binding.btnOpenBatterySettings.setOnClickListener {
+            BatteryOptimizationHelper.openBestBatterySettings(ctx)
+        }
+        binding.btnDismissBatteryHint.setOnClickListener {
+            PhonePrefs.setBatteryHintDismissed(ctx, true)
+            binding.cardBatteryHint.visibility = View.GONE
+        }
+    }
+
+    private fun updateCodecLabel() {
+        val h264 = PhonePrefs.isMirrorH264Enabled(requireContext())
+        if (h264) {
+            binding.btnMirrorCodec.text = "⚡ H.264"
+            binding.btnMirrorCodec.setTextColor(ContextCompat.getColor(requireContext(), R.color.status_ok))
+        } else {
+            binding.btnMirrorCodec.text = "MJPEG"
+            binding.btnMirrorCodec.setTextColor(ContextCompat.getColor(requireContext(), R.color.accent_blue))
         }
     }
 

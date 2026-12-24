@@ -15,9 +15,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.widget.AppCompatButton
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.Lifecycle
@@ -192,6 +194,8 @@ class RemoteFragment : Fragment() {
                 }
             }
         }
+
+        refreshFavoriteAppsBar()
 
         val sendQuickText = {
             if (ensureConnected()) {
@@ -381,6 +385,56 @@ class RemoteFragment : Fragment() {
             return false
         }
         return true
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (_binding != null) refreshFavoriteAppsBar()
+    }
+
+    private fun refreshFavoriteAppsBar() {
+        val ctx = context ?: return
+        val favs = PhonePrefs.getFavoriteApps(ctx)
+        binding.layoutFavApps.removeAllViews()
+        if (favs.isEmpty()) {
+            binding.scrollFavApps.visibility = View.GONE
+            return
+        }
+        binding.scrollFavApps.visibility = View.VISIBLE
+        val density = resources.displayMetrics.density
+        val marginEndPx = (6 * density).toInt()
+        val padHPx = (12 * density).toInt()
+        for (app in favs) {
+            val pill = AppCompatButton(ctx).apply {
+                text = "★ ${app.name}"
+                isAllCaps = false
+                textSize = 12f
+                setTextColor(0xFFFFFFFF.toInt())
+                setBackgroundResource(R.drawable.bg_round_btn)
+                setPadding(padHPx, 0, padHPx, 0)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    (36 * density).toInt()
+                ).apply {
+                    marginEnd = marginEndPx
+                }
+                setOnClickListener {
+                    if (TvClient.isConnected()) {
+                        TvClient.launchApp(app.pkg)
+                        Toast.makeText(ctx, "Запуск: ${app.name}", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(ctx, "Подключитесь к RemoteTV-TV для запуска приложений", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                setOnLongClickListener {
+                    PhonePrefs.toggleFavoriteApp(ctx, app)
+                    refreshFavoriteAppsBar()
+                    Toast.makeText(ctx, "Убрано из избранного: ${app.name}", Toast.LENGTH_SHORT).show()
+                    true
+                }
+            }
+            binding.layoutFavApps.addView(pill)
+        }
     }
 
     override fun onDestroyView() {

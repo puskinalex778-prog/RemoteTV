@@ -137,12 +137,18 @@ class MainActivity : AppCompatActivity() {
         if (action == Intent.ACTION_SEND) {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
             val streamUri = getParcelableUri(intent, Intent.EXTRA_STREAM)
+            val mime = intent.type.orEmpty().lowercase()
             if (streamUri != null) {
-                pendingShareUris.add(streamUri)
-                binding.bottomNav.selectedItemId = R.id.nav_files
-                if (!TvClient.isConnected()) {
-                    Toast.makeText(this, "Подключитесь к ТВ для отправки файла", Toast.LENGTH_LONG).show()
-                    openConnectDialog()
+                val isMedia = mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/")
+                if (isMedia && TvClient.isConnected()) {
+                    showShareMediaChoiceDialog(streamUri, mime)
+                } else {
+                    pendingShareUris.add(streamUri)
+                    binding.bottomNav.selectedItemId = R.id.nav_files
+                    if (!TvClient.isConnected()) {
+                        Toast.makeText(this, "Подключитесь к ТВ для показа/отправки файла", Toast.LENGTH_LONG).show()
+                        openConnectDialog()
+                    }
                 }
             } else if (!sharedText.isNullOrBlank()) {
                 if (TvClient.isAnyRemoteConnected()) {
@@ -173,6 +179,40 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    private fun showShareMediaChoiceDialog(uri: Uri, mime: String) {
+        val castType = when {
+            mime.startsWith("image/") -> "image"
+            mime.startsWith("audio/") -> "audio"
+            else -> "video"
+        }
+        val label = when (castType) {
+            "image" -> "фото"
+            "audio" -> "аудио"
+            else -> "видео"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Отправить $label на Android TV")
+            .setMessage("Можно сразу показать по Wi-Fi без сохранения в память ТВ, либо скопировать файл в Downloads/TV-Link.")
+            .setPositiveButton("📺 Показать сейчас") { _, _ ->
+                val phoneIp = TvClient.getLocalWifiIp()
+                if (phoneIp.isNullOrBlank()) {
+                    Toast.makeText(this, "Не найден локальный Wi-Fi IP", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val (name, actualMime, _) = PhoneMediaServer.setMediaToServe(this, uri, mime)
+                PhoneTransferService.start(this, "Показ на ТВ: $name")
+                val url = PhoneMediaServer.buildMediaUrl(phoneIp)
+                TvClient.sendCastMedia(castType, url, name, actualMime)
+                Toast.makeText(this, "Открыто на Android TV: $name", Toast.LENGTH_LONG).show()
+            }
+            .setNeutralButton("📤 Сохранить на ТВ") { _, _ ->
+                pendingShareUris.add(uri)
+                binding.bottomNav.selectedItemId = R.id.nav_files
+            }
+            .setNegativeButton("Отмена", null)
+            .show()
     }
 
     @Suppress("DEPRECATION")
@@ -252,6 +292,7 @@ class MainActivity : AppCompatActivity() {
                     when {
                         nativeConnected && compConnected -> {
                             val c = comp as ConnectionStatus.Connected
+                            PhonePrefs.saveTvEntry(this@MainActivity, c.tvName, c.ip, c.pin)
                             binding.tvConnTitle.text = "● ${c.tvName}"
                             binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
                             binding.tvConnSub.text = "${c.ip} · Пульт TV v2: ОК · Файлы/Экран: ОК"
@@ -263,6 +304,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         nativeConnected -> {
                             val n = native as NativeRemoteState.Connected
+                            PhonePrefs.saveTvEntry(this@MainActivity, n.tvModel, n.ip, PhonePrefs.getPinForIp(this@MainActivity, n.ip))
                             binding.tvConnTitle.text = "● ${n.tvModel}"
                             binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
                             binding.tvConnSub.text = "${n.ip} · Системный пульт TV v2: ОК"
@@ -274,6 +316,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         compConnected -> {
                             val c = comp as ConnectionStatus.Connected
+                            PhonePrefs.saveTvEntry(this@MainActivity, c.tvName, c.ip, c.pin)
                             binding.tvConnTitle.text = "● ${c.tvName}"
                             binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
                             val nativeTxt = when (native) {
@@ -463,14 +506,30 @@ class MainActivity : AppCompatActivity() {
         connectDialog = dlg
         dlg.show()
 
+        // Pre-populate discovered list with saved TVs for instant multi-TV switching
+        val savedAsDiscovered = PhonePrefs.getSavedTvs(this).map {
+            DiscoveredTv(
+                name = "${it.name} (сохранён)",
+                ip = it.ip,
+                pinRequired = it.pin.isNotBlank(),
+                hasCompanion = true,
+                hasNativeRemote = PhonePrefs.isPairedForIp(this, it.ip)
+            )
+        }
+        adapter.submit(savedAsDiscovered)
+
         scanCollectorJob?.cancel()
         scanCollectorJob = lifecycleScope.launch {
             TvClient.discoveredTvs.collect { list ->
-                adapter.submit(list)
-                dialogBinding.tvScanStatus.text = if (list.isEmpty()) {
+                val merged = LinkedHashMap<String, DiscoveredTv>()
+                for (s in savedAsDiscovered) merged[s.ip] = s
+                for (d in list) merged[d.ip] = d
+                val all = merged.values.toList()
+                adapter.submit(all)
+                dialogBinding.tvScanStatus.text = if (all.isEmpty()) {
                     "Поиск Android TV в Wi-Fi... Убедитесь, что смартфон и ТВ в одной сети, или введите IP вручную."
                 } else {
-                    "Найдено устройств Android TV: ${list.size} (нажмите для подключения)"
+                    "Доступно устройств Android TV: ${all.size} (нажмите для подключения)"
                 }
             }
         }

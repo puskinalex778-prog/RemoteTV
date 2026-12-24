@@ -140,9 +140,22 @@ class AppsFragment : Fragment() {
 
         override fun onBindViewHolder(holder: VH, position: Int) {
             val app = items[position]
+            val ctx = holder.itemView.context
             holder.binding.tvAppName.text = app.name
             holder.binding.tvAppPkg.text = app.pkg
             holder.binding.ivAppIcon.tag = app.pkg
+
+            val isFav = PhonePrefs.isFavoriteApp(ctx, app.pkg)
+            holder.binding.btnFavApp.text = if (isFav) "★" else "☆"
+            holder.binding.btnFavApp.setOnClickListener {
+                val added = PhonePrefs.toggleFavoriteApp(ctx, app)
+                holder.binding.btnFavApp.text = if (added) "★" else "☆"
+                Toast.makeText(
+                    ctx,
+                    if (added) "Добавлено в избранное на пульте: ${app.name}" else "Убрано из избранного: ${app.name}",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
 
             val cached = iconCache.get(app.pkg)
             if (cached != null) {

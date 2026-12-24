@@ -13,6 +13,8 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
+import android.media.MediaCodec
+import android.media.MediaFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +24,7 @@ import android.view.KeyEvent
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.media3.common.AudioAttributes as Media3AudioAttributes
@@ -33,9 +36,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.tvlink.tv.databinding.ActivityMediaViewerBinding
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
 import java.io.InputStream
 import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Socket
 import java.net.URL
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MediaViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
@@ -79,7 +86,9 @@ class MediaViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var exoPlayer: ExoPlayer? = null
     private var surfaceReady = false
     private var pendingMirrorUrl: String? = null
+    private var pendingMirrorType: String = "mirror"
     private var pendingAudioUrl: String? = null
+    private var h264Decoder: MediaCodec? = null
 
     private val hideHudRunnable = Runnable {
         binding.hudTopBar.visibility = View.GONE
@@ -168,9 +177,14 @@ class MediaViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         surfaceReady = true
         pendingMirrorUrl?.let { url ->
             val aUrl = pendingAudioUrl.orEmpty()
+            val t = pendingMirrorType
             pendingMirrorUrl = null
             pendingAudioUrl = null
-            startMirrorStream(url, aUrl)
+            if (t == "h264") {
+                startH264MirrorStream(url, aUrl)
+            } else {
+                startMirrorStream(url, aUrl)
+            }
         }
     }
 
@@ -220,6 +234,15 @@ class MediaViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         imageThread = null
         pendingMirrorUrl = null
         pendingAudioUrl = null
+        try {
+            h264Decoder?.stop()
+        } catch (_: Exception) {
+        }
+        try {
+            h264Decoder?.release()
+        } catch (_: Exception) {
+        }
+        h264Decoder = null
         try {
             binding.exoPlayerView.player = null
             exoPlayer?.release()
@@ -271,6 +294,21 @@ class MediaViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 binding.tvCastStatus.text = "Музыка · ExoPlayer"
                 playWithExoPlayer(url, mime, isAudioOnly = true, title = title)
             }
+            "h264" -> {
+                binding.surfaceMirror.visibility = View.VISIBLE
+                binding.tvCastStatus.text = if (audioUrl.isNotBlank()) {
+                    "Подключение H.264 60 FPS + 🔊 Звук..."
+                } else {
+                    "Подключение H.264 60 FPS..."
+                }
+                if (surfaceReady) {
+                    startH264MirrorStream(url, audioUrl)
+                } else {
+                    pendingMirrorType = "h264"
+                    pendingMirrorUrl = url
+                    pendingAudioUrl = audioUrl
+                }
+            }
             "mirror" -> {
                 binding.surfaceMirror.visibility = View.VISIBLE
                 binding.tvCastStatus.text = if (audioUrl.isNotBlank()) {
@@ -281,6 +319,7 @@ class MediaViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 if (surfaceReady) {
                     startMirrorStream(url, audioUrl)
                 } else {
+                    pendingMirrorType = "mirror"
                     pendingMirrorUrl = url
                     pendingAudioUrl = audioUrl
                 }
@@ -403,6 +442,169 @@ class MediaViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }.apply {
             name = "TVLink-CastPhoto"
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun startH264MirrorStream(h264Url: String, audioUrlStr: String) {
+        mirrorRunning.set(true)
+        if (audioUrlStr.isNotBlank()) {
+            startMirrorAudioReceiver(audioUrlStr)
+        }
+
+        val cleaned = h264Url.removePrefix("h264://")
+        val host = cleaned.substringBefore(':')
+        val port = cleaned.substringAfter(':', "45896").toIntOrNull() ?: 45896
+
+        mirrorThread = Thread {
+            var socket: Socket? = null
+            var curW = 0
+            var curH = 0
+            var decoder: MediaCodec? = null
+            var frames = 0
+            var fpsStart = System.currentTimeMillis()
+            val hasAudio = audioUrlStr.isNotBlank()
+            val outInfo = MediaCodec.BufferInfo()
+
+            fun adjustSurfaceAspect(w: Int, h: Int) {
+                if (w <= 0 || h <= 0) return
+                mainHandler.post {
+                    val parent = binding.surfaceMirror.parent as? View ?: return@post
+                    val pw = parent.width
+                    val ph = parent.height
+                    if (pw <= 0 || ph <= 0) return@post
+                    val scale = minOf(pw.toFloat() / w, ph.toFloat() / h)
+                    val lp = binding.surfaceMirror.layoutParams as FrameLayout.LayoutParams
+                    lp.width = (w * scale).toInt()
+                    lp.height = (h * scale).toInt()
+                    lp.gravity = android.view.Gravity.CENTER
+                    binding.surfaceMirror.layoutParams = lp
+                }
+            }
+
+            fun initDecoder(w: Int, h: Int, csdData: ByteArray?) {
+                try {
+                    decoder?.stop()
+                    decoder?.release()
+                } catch (_: Exception) {
+                }
+                val fmt = MediaFormat.createVideoFormat(MediaFormat.MIMETYPE_VIDEO_AVC, w, h).apply {
+                    if (csdData != null) {
+                        setByteBuffer("csd-0", ByteBuffer.wrap(csdData))
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        setInteger(MediaFormat.KEY_LOW_LATENCY, 1)
+                    }
+                }
+                val dec = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
+                dec.configure(fmt, binding.surfaceMirror.holder.surface, null, 0)
+                dec.start()
+                decoder = dec
+                h264Decoder = dec
+                curW = w
+                curH = h
+                adjustSurfaceAspect(w, h)
+            }
+
+            try {
+                socket = Socket()
+                socket.tcpNoDelay = true
+                socket.receiveBufferSize = 256 * 1024
+                socket.connect(InetSocketAddress(host, port), 5000)
+                val dis = DataInputStream(BufferedInputStream(socket.getInputStream(), 131072))
+
+                mainHandler.post {
+                    binding.pbCastLoading.visibility = View.GONE
+                    binding.tvCastStatus.text = if (hasAudio) "LIVE · H.264 + 🔊 Звук" else "LIVE · H.264"
+                    showHudBriefly()
+                }
+
+                while (mirrorRunning.get() && !Thread.currentThread().isInterrupted) {
+                    val w = dis.readInt()
+                    val h = dis.readInt()
+                    val len = dis.readInt()
+                    val flags = dis.readUnsignedByte()
+                    if (len <= 0 || len > 8 * 1024 * 1024) break
+                    val data = ByteArray(len)
+                    dis.readFully(data)
+
+                    val isConfig = (flags and 1) != 0
+                    val isKey = (flags and 2) != 0
+
+                    if (isConfig || decoder == null || w != curW || h != curH) {
+                        if (isConfig) {
+                            initDecoder(w, h, data)
+                            continue
+                        } else if (decoder == null) {
+                            initDecoder(w, h, null)
+                        }
+                    }
+
+                    val dec = decoder ?: continue
+                    val inIdx = dec.dequeueInputBuffer(10_000L)
+                    if (inIdx >= 0) {
+                        val inBuf = dec.getInputBuffer(inIdx)
+                        if (inBuf != null) {
+                            inBuf.clear()
+                            inBuf.put(data)
+                            val bufFlags = if (isKey) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0
+                            dec.queueInputBuffer(inIdx, 0, data.size, System.nanoTime() / 1000L, bufFlags)
+                        }
+                    }
+
+                    while (true) {
+                        val outIdx = dec.dequeueOutputBuffer(outInfo, 0L)
+                        if (outIdx >= 0) {
+                            dec.releaseOutputBuffer(outIdx, true)
+                            frames++
+                        } else {
+                            break
+                        }
+                    }
+
+                    val now = System.currentTimeMillis()
+                    if (now - fpsStart >= 1500L) {
+                        val fps = (frames * 1000L / (now - fpsStart).coerceAtLeast(1L)).toInt()
+                        frames = 0
+                        fpsStart = now
+                        mainHandler.post {
+                            binding.tvCastStatus.text = if (hasAudio) {
+                                "H.264 · $fps FPS · 🔊 Звук"
+                            } else {
+                                "H.264 · $fps FPS"
+                            }
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+            } finally {
+                try {
+                    decoder?.stop()
+                    decoder?.release()
+                } catch (_: Exception) {
+                }
+                if (h264Decoder === decoder) h264Decoder = null
+                try {
+                    socket?.close()
+                } catch (_: Exception) {
+                }
+                // Reset SurfaceView back to match_parent for future casts
+                mainHandler.post {
+                    val lp = binding.surfaceMirror.layoutParams as FrameLayout.LayoutParams
+                    lp.width = FrameLayout.LayoutParams.MATCH_PARENT
+                    lp.height = FrameLayout.LayoutParams.MATCH_PARENT
+                    binding.surfaceMirror.layoutParams = lp
+                }
+                if (mirrorRunning.getAndSet(false)) {
+                    mainHandler.post {
+                        Toast.makeText(this, "Трансляция H.264 завершена", Toast.LENGTH_SHORT).show()
+                        finish()
+                    }
+                }
+            }
+        }.apply {
+            name = "TVLink-H264Receiver"
             isDaemon = true
             start()
         }

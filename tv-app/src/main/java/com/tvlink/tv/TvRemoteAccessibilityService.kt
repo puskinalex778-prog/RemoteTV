@@ -61,7 +61,11 @@ class TvRemoteAccessibilityService : AccessibilityService() {
             "HOME" -> performGlobalAction(GLOBAL_ACTION_HOME)
             "RECENTS" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
             "NOTIFICATIONS", "MENU" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
-            "POWER" -> {
+            "POWER", "SHUTDOWN" -> {
+                performGlobalAction(GLOBAL_ACTION_POWER_DIALOG) ||
+                    (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN))
+            }
+            "SLEEP" -> {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) ||
                         performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
@@ -82,34 +86,80 @@ class TvRemoteAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun isContainerClass(node: AccessibilityNodeInfo): Boolean {
+        val cls = node.className?.toString()?.lowercase() ?: return false
+        return cls.contains("recyclerview") ||
+            cls.contains("listview") ||
+            cls.contains("gridview") ||
+            cls.contains("scrollview") ||
+            cls.contains("viewpager") ||
+            cls.contains("webview")
+    }
+
+    private fun hasFocusableDescendant(node: AccessibilityNodeInfo, depth: Int = 0): Boolean {
+        if (depth > 4) return false
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (!child.isVisibleToUser) continue
+            if ((child.isFocusable || child.isClickable) && child.isEnabled && !isContainerClass(child)) {
+                val r = Rect()
+                child.getBoundsInScreen(r)
+                if (r.width() > 8 && r.height() > 8) return true
+            }
+            if (hasFocusableDescendant(child, depth + 1)) return true
+        }
+        return false
+    }
+
+    private fun isInCorrectDirection(from: Rect, to: Rect, direction: Int): Boolean {
+        val dx = to.exactCenterX() - from.exactCenterX()
+        val dy = to.exactCenterY() - from.exactCenterY()
+        return when (direction) {
+            View.FOCUS_UP -> dy < -10f && to.top < from.top
+            View.FOCUS_DOWN -> dy > 10f && to.bottom > from.bottom
+            View.FOCUS_LEFT -> dx < -10f && to.left < from.left
+            View.FOCUS_RIGHT -> dx > 10f && to.right > from.right
+            else -> false
+        }
+    }
+
     private fun moveFocus(direction: Int): Boolean {
-        // If virtual cursor is active, hide it when user returns to D-Pad
         cursorOverlay?.hide()
 
+        // Prefer IME DPAD key injection when an editable field / IME is active
         val root = rootInActiveWindow ?: return false
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
 
-        // 1. Try native focusSearch first
+        val currentRect = Rect()
+        if (focused != null) {
+            focused.getBoundsInScreen(currentRect)
+        }
+
+        // 1. Try native focusSearch first, but validate it actually moved to a real leaf in the requested direction
         if (focused != null) {
             val next = focused.focusSearch(direction)
-            if (next != null && next != focused) {
-                if (focusNode(next)) return true
+            if (next != null && next != focused && !isContainerClass(next)) {
+                val nextRect = Rect()
+                next.getBoundsInScreen(nextRect)
+                if (nextRect.width() > 4 && nextRect.height() > 4 &&
+                    !currentRect.contains(nextRect) && !nextRect.contains(currentRect) &&
+                    isInCorrectDirection(currentRect, nextRect, direction)
+                ) {
+                    if (focusNode(next)) return true
+                }
             }
         }
 
-        // 2. Spatial search among all visible focusable/clickable nodes
+        // 2. Spatial search among real leaf focusable/clickable widgets (excluding scroll containers & wrappers)
         val candidates = mutableListOf<AccessibilityNodeInfo>()
         collectInteractiveNodes(root, candidates)
         if (candidates.isEmpty()) return false
 
-        if (focused == null) {
+        if (focused == null || currentRect.width() <= 0 || currentRect.height() <= 0) {
             val first = candidates.firstOrNull() ?: return false
             return focusNode(first)
         }
 
-        val currentRect = Rect()
-        focused.getBoundsInScreen(currentRect)
         val cx = currentRect.exactCenterX()
         val cy = currentRect.exactCenterY()
 
@@ -120,32 +170,36 @@ class TvRemoteAccessibilityService : AccessibilityService() {
         for (node in candidates) {
             if (node == focused) continue
             node.getBoundsInScreen(rect)
-            if (rect.width() <= 0 || rect.height() <= 0) continue
+            if (rect.width() <= 4 || rect.height() <= 4) continue
+            // Skip nested/wrapping nodes of the currently focused item
+            if (currentRect.contains(rect) || rect.contains(currentRect)) continue
+            if (!isInCorrectDirection(currentRect, rect, direction)) continue
 
             val nx = rect.exactCenterX()
             val ny = rect.exactCenterY()
             val dx = nx - cx
             val dy = ny - cy
 
-            val validDirection = when (direction) {
-                View.FOCUS_UP -> dy < -8f
-                View.FOCUS_DOWN -> dy > 8f
-                View.FOCUS_LEFT -> dx < -8f
-                View.FOCUS_RIGHT -> dx > 8f
-                else -> false
-            }
-            if (!validDirection) continue
+            val primary: Double
+            val secondary: Double
+            val overlapsCrossAxis: Boolean
 
-            val primary = when (direction) {
-                View.FOCUS_UP, View.FOCUS_DOWN -> abs(dy).toDouble()
-                else -> abs(dx).toDouble()
+            when (direction) {
+                View.FOCUS_UP, View.FOCUS_DOWN -> {
+                    primary = abs(dy).toDouble()
+                    secondary = abs(dx).toDouble()
+                    overlapsCrossAxis = rect.left < currentRect.right && rect.right > currentRect.left
+                }
+                else -> {
+                    primary = abs(dx).toDouble()
+                    secondary = abs(dy).toDouble()
+                    overlapsCrossAxis = rect.top < currentRect.bottom && rect.bottom > currentRect.top
+                }
             }
-            val secondary = when (direction) {
-                View.FOCUS_UP, View.FOCUS_DOWN -> abs(dx).toDouble()
-                else -> abs(dy).toDouble()
-            }
-            // Prefer aligned widgets in the same column/row
-            val score = primary + secondary * 2.4 + hypot(dx.toDouble(), dy.toDouble()) * 0.1
+
+            // Strongly prefer items aligned in the same column (for UP/DOWN) or same row (for LEFT/RIGHT)
+            val crossPenalty = if (overlapsCrossAxis) secondary * 0.6 else secondary * 3.5 + 400.0
+            val score = primary + crossPenalty + hypot(dx.toDouble(), dy.toDouble()) * 0.05
             if (score < bestScore) {
                 bestScore = score
                 bestNode = node
@@ -156,7 +210,7 @@ class TvRemoteAccessibilityService : AccessibilityService() {
             return true
         }
 
-        // 3. Fallback: scroll scrollable container if reached edge
+        // 3. Fallback: scroll scrollable container if reached edge of visible items
         val scrollable = findScrollableAncestor(focused) ?: findFirstScrollable(root)
         if (scrollable != null) {
             val scrollAction = when (direction) {
@@ -180,9 +234,20 @@ class TvRemoteAccessibilityService : AccessibilityService() {
     }
 
     private fun focusNode(node: AccessibilityNodeInfo): Boolean {
-        val ok1 = node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-        val ok2 = node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
-        return ok1 || ok2
+        // Use ONLY ACTION_FOCUS so visual TV focus always matches OK click target (never desync with a11y focus!)
+        if (node.isFocusable && node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+            return true
+        }
+        var parent = node.parent
+        var depth = 0
+        while (parent != null && depth < 3) {
+            if (parent.isFocusable && !isContainerClass(parent) && parent.performAction(AccessibilityNodeInfo.ACTION_FOCUS)) {
+                return true
+            }
+            parent = parent.parent
+            depth++
+        }
+        return node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
     }
 
     private fun performOkAction(): Boolean {
@@ -193,28 +258,42 @@ class TvRemoteAccessibilityService : AccessibilityService() {
         }
 
         val root = rootInActiveWindow ?: return false
+        // Always prioritize real FOCUS_INPUT (what the user visually sees highlighted on TV!)
         val focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             ?: root.findFocus(AccessibilityNodeInfo.FOCUS_ACCESSIBILITY)
 
         if (focused != null) {
-            if (focused.isClickable && focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            val fRect = Rect()
+            focused.getBoundsInScreen(fRect)
+
+            // 1. Direct click on the exact focused node
+            if (focused.isClickable && !isContainerClass(focused) &&
+                focused.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+            ) {
                 return true
             }
-            // Try clickable parent
+
+            // 2. Try clickable ancestor ONLY if it's a tight wrapper around this item (not a whole list!)
             var parent = focused.parent
             var depth = 0
-            while (parent != null && depth < 5) {
-                if (parent.isClickable && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                    return true
+            while (parent != null && depth < 4) {
+                if (parent.isClickable && !isContainerClass(parent)) {
+                    val pRect = Rect()
+                    parent.getBoundsInScreen(pRect)
+                    val reasonableSize = fRect.height() <= 0 ||
+                        (pRect.height() <= fRect.height() * 2.5f && pRect.width() <= fRect.width() * 2.5f)
+                    if (reasonableSize && parent.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                        return true
+                    }
                 }
                 parent = parent.parent
                 depth++
             }
-            // Tap center of focused bounds as fallback
-            val rect = Rect()
-            focused.getBoundsInScreen(rect)
-            if (rect.width() > 0 && rect.height() > 0) {
-                dispatchTapGesture(rect.exactCenterX(), rect.exactCenterY(), longClick = false)
+
+            // 3. Fallback tap ONLY if focused bounds are a single widget (not a huge container)
+            val screenH = resources.displayMetrics.heightPixels.coerceAtLeast(720)
+            if (fRect.width() > 4 && fRect.height() > 4 && fRect.height() < screenH * 0.65f) {
+                dispatchTapGesture(fRect.exactCenterX(), fRect.exactCenterY(), longClick = false)
                 return true
             }
         }
@@ -424,11 +503,13 @@ class TvRemoteAccessibilityService : AccessibilityService() {
         out: MutableList<AccessibilityNodeInfo>
     ) {
         if (!node.isVisibleToUser) return
-        if ((node.isFocusable || node.isClickable) && node.isEnabled) {
+        val isContainer = isContainerClass(node)
+        if (!isContainer && (node.isFocusable || node.isClickable) && node.isEnabled) {
             val r = Rect()
             node.getBoundsInScreen(r)
-            if (r.width() > 4 && r.height() > 4) {
+            if (r.width() > 8 && r.height() > 8 && !hasFocusableDescendant(node)) {
                 out.add(node)
+                return
             }
         }
         for (i in 0 until node.childCount) {

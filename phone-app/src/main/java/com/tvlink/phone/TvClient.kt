@@ -391,6 +391,9 @@ object TvClient {
                         "CLIPBOARD_DATA" -> {
                             _tvClipboard.tryEmit(obj.optString("text", ""))
                         }
+                        "TIMER_CANCELLED" -> {
+                            SleepTimerManager.onCancelledFromTv()
+                        }
                         "APPS_LIST" -> {
                             val arr = obj.optJSONArray("apps")
                             val list = mutableListOf<TvAppItem>()
@@ -559,6 +562,18 @@ object TvClient {
             put("cmd", "TV_BANNER")
             put("text", text)
         })
+    }
+
+    fun sendTimerWarning(mode: String, seconds: Int) {
+        enqueue(JSONObject().apply {
+            put("cmd", "TIMER_WARNING")
+            put("mode", mode)
+            put("seconds", seconds)
+        })
+    }
+
+    fun sendTimerHide() {
+        enqueue(JSONObject().put("cmd", "TIMER_HIDE"))
     }
 
     fun openUrlOnTv(url: String) {

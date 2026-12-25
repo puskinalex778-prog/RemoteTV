@@ -76,6 +76,7 @@ class MainActivity : AppCompatActivity() {
         setupNavigation(savedInstanceState == null)
         setupTopBar()
         observeConnection()
+        observeTimerWarnings()
 
         val lastIp = PhonePrefs.getLastIp(this)
         if (lastIp.isNotBlank() && !TvClient.isAnyRemoteConnected()) {
@@ -280,6 +281,47 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private var timerWarningDialog: AlertDialog? = null
+
+    private fun observeTimerWarnings() {
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    SleepTimerManager.warningEvents.collect { ev ->
+                        timerWarningDialog?.dismiss()
+                        val isPowerOff = ev.mode == TvTimerMode.POWER_OFF
+                        val title = if (isPowerOff) "⏻ Скоро выключение ТВ" else "🌙 Скоро режим сна ТВ"
+                        val body = if (isPowerOff) {
+                            "Примерно через 1 минуту телевизор будет выключен.\n\n«Ок» — просто скрыть это уведомление.\n«Отменить» — остановить таймер."
+                        } else {
+                            "Примерно через 1 минуту телевизор перейдёт в режим сна.\n\n«Ок» — просто скрыть это уведомление.\n«Отменить» — остановить таймер."
+                        }
+                        timerWarningDialog = AlertDialog.Builder(this@MainActivity)
+                            .setTitle(title)
+                            .setMessage(body)
+                            .setPositiveButton("Ок") { d, _ ->
+                                // Just hide notification; timer keeps running
+                                TvClient.sendTimerHide()
+                                d.dismiss()
+                            }
+                            .setNegativeButton("Отменить") { d, _ ->
+                                SleepTimerManager.cancel(notifyTv = true)
+                                Toast.makeText(this@MainActivity, "Таймер отменён", Toast.LENGTH_SHORT).show()
+                                d.dismiss()
+                            }
+                            .show()
+                    }
+                }
+                launch {
+                    SleepTimerManager.cancelledByTvEvents.collect {
+                        timerWarningDialog?.dismiss()
+                        Toast.makeText(this@MainActivity, "Таймер отменён с экрана ТВ", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+    }
+
     private fun observeConnection() {
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -319,17 +361,19 @@ class MainActivity : AppCompatActivity() {
                             PhonePrefs.saveTvEntry(this@MainActivity, c.tvName, c.ip, c.pin)
                             binding.tvConnTitle.text = "● ${c.tvName}"
                             binding.tvConnTitle.setTextColor(ContextCompat.getColor(this@MainActivity, R.color.status_ok))
-                            val nativeTxt = when (native) {
-                                is NativeRemoteState.Connecting -> "подключение пульта..."
-                                is NativeRemoteState.NeedsPairing -> "нужно спаривание пульта"
-                                is NativeRemoteState.Disconnected -> "переподключение пульта..."
-                                else -> if (c.accessibilityEnabled) "Спец. возм.: ОК" else "нужно спарить пульт"
+                            val nativeTxt = when {
+                                c.accessibilityEnabled -> "Пульт: ОК (Служба ТВ)"
+                                native is NativeRemoteState.Connecting -> "подключение пульта..."
+                                native is NativeRemoteState.NeedsPairing -> "нужно спаривание пульта"
+                                native is NativeRemoteState.Disconnected -> "переподключение пульта..."
+                                else -> "нужно спарить пульт"
                             }
                             binding.tvConnSub.text = "${c.ip} · Файлы/Экран: ОК · $nativeTxt"
                             binding.btnConnectTop.text = "Сменить"
 
-                            val showPairBanner = native is NativeRemoteState.NeedsPairing ||
-                                native is NativeRemoteState.PairingCodeShown
+                            // Only show pairing banner if Accessibility remote is NOT active (don't nag if remote already works!)
+                            val showPairBanner = !c.accessibilityEnabled &&
+                                (native is NativeRemoteState.NeedsPairing || native is NativeRemoteState.PairingCodeShown)
                             binding.bannerNativePair.visibility = if (showPairBanner) View.VISIBLE else View.GONE
                             binding.tvAccWarning.visibility =
                                 if (!showPairBanner && !c.accessibilityEnabled && native !is NativeRemoteState.Disconnected) View.VISIBLE else View.GONE

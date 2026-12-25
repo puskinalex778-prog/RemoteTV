@@ -42,7 +42,29 @@ object MiniProto {
     }
 
     fun readFrame(input: InputStream): ByteArray {
-        val len = readVarint(input).toInt()
+        val first = input.read()
+        if (first == -1) throw EOFException("EOF reading frame length")
+        // Some Android TV Remote Service builds (Polo v1 / hybrid) send 4-byte big-endian length (starting with 0x00)
+        val len = if (first == 0) {
+            val b1 = input.read()
+            val b2 = input.read()
+            val b3 = input.read()
+            if (b1 == -1 || b2 == -1 || b3 == -1) throw EOFException("EOF reading 4-byte length")
+            ((b1 and 0xFF) shl 16) or ((b2 and 0xFF) shl 8) or (b3 and 0xFF)
+        } else {
+            var result = (first.toLong() and 0x7FL)
+            if ((first and 0x80) != 0) {
+                var shift = 7
+                while (shift < 64) {
+                    val b = input.read()
+                    if (b == -1) throw EOFException("EOF reading varint")
+                    result = result or ((b.toLong() and 0x7FL) shl shift)
+                    if ((b and 0x80) == 0) break
+                    shift += 7
+                }
+            }
+            result.toInt()
+        }
         if (len < 0 || len > 4 * 1024 * 1024) {
             throw IOException("Invalid protobuf frame length: $len")
         }
@@ -54,6 +76,16 @@ object MiniProto {
             offset += n
         }
         return buf
+    }
+
+    fun writeFrameFixed4(out: OutputStream, payload: ByteArray) {
+        val len = payload.size
+        out.write((len ushr 24) and 0xFF)
+        out.write((len ushr 16) and 0xFF)
+        out.write((len ushr 8) and 0xFF)
+        out.write(len and 0xFF)
+        out.write(payload)
+        out.flush()
     }
 
     class Writer {

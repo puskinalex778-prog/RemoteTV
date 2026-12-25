@@ -502,6 +502,23 @@ class TvBridgeService : Service() {
                             TvBannerOverlay.show(applicationContext, text)
                         }
                     }
+                    "TIMER_WARNING" -> {
+                        val mode = msg.optString("mode", "SLEEP")
+                        val seconds = msg.optInt("seconds", 60)
+                        postLog("Предупреждение таймера ($mode): $seconds сек")
+                        TvTimerWarningOverlay.show(applicationContext, mode, seconds) {
+                            postLog("Таймер отменён с экрана ТВ")
+                            clientExecutor.execute {
+                                try {
+                                    sendJson(JSONObject().put("type", "TIMER_CANCELLED"))
+                                } catch (_: Exception) {
+                                }
+                            }
+                        }
+                    }
+                    "TIMER_HIDE" -> {
+                        TvTimerWarningOverlay.hide()
+                    }
                     "OPEN_URL" -> {
                         val url = msg.optString("url", "").trim()
                         if (url.isNotBlank()) {

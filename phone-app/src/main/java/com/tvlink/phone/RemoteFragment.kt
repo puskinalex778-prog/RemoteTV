@@ -182,14 +182,15 @@ class RemoteFragment : Fragment() {
             openSleepTimerDialog()
         }
 
-        // Observe Sleep Timer countdown
+        // Observe Sleep / Power Off Timer countdown
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                SleepTimerManager.remainingSeconds.collect { secs ->
-                    binding.btnSleepTimer.text = if (secs > 0) {
-                        "🌙 ${SleepTimerManager.formatRemaining(secs)}"
+                SleepTimerManager.timerState.collect { st ->
+                    binding.btnSleepTimer.text = if (st.remainingSeconds > 0) {
+                        val icon = if (st.mode == TvTimerMode.POWER_OFF) "⏻" else "🌙"
+                        "$icon ${SleepTimerManager.formatRemaining(st.remainingSeconds)}"
                     } else {
-                        "🌙 Сон"
+                        "🌙 Таймер"
                     }
                 }
             }
@@ -334,7 +335,42 @@ class RemoteFragment : Fragment() {
     }
 
     private fun openSleepTimerDialog() {
+        val current = SleepTimerManager.timerState.value
+        val modeOptions = if (current.remainingSeconds > 0) {
+            arrayOf(
+                "🌙 Режим сна (усыпить ТВ)",
+                "⏻ Выключение телевизора",
+                "✕ Отменить текущий таймер (${SleepTimerManager.formatRemaining(current.remainingSeconds)})"
+            )
+        } else {
+            arrayOf(
+                "🌙 Режим сна (усыпить ТВ)",
+                "⏻ Выключение телевизора"
+            )
+        }
+        AlertDialog.Builder(requireContext())
+            .setTitle("⏰ Таймер Android TV")
+            .setItems(modeOptions) { _, which ->
+                when (which) {
+                    0 -> openTimerDurationDialog(TvTimerMode.SLEEP)
+                    1 -> openTimerDurationDialog(TvTimerMode.POWER_OFF)
+                    2 -> {
+                        SleepTimerManager.cancel(notifyTv = true)
+                        Toast.makeText(requireContext(), "Таймер отменён", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun openTimerDurationDialog(mode: TvTimerMode) {
+        val title = if (mode == TvTimerMode.POWER_OFF) {
+            "⏻ Выключить ТВ через:"
+        } else {
+            "🌙 Режим сна ТВ через:"
+        }
         val options = arrayOf(
+            "2 минуты (проверка)",
             "15 минут",
             "30 минут",
             "45 минут",
@@ -342,17 +378,22 @@ class RemoteFragment : Fragment() {
             "90 минут",
             "Отменить таймер"
         )
-        val mins = intArrayOf(15, 30, 45, 60, 90, 0)
+        val mins = intArrayOf(2, 15, 30, 45, 60, 90, 0)
         AlertDialog.Builder(requireContext())
-            .setTitle("🌙 Таймер сна Android TV")
+            .setTitle(title)
             .setItems(options) { _, which ->
                 val m = mins[which]
                 if (m > 0) {
-                    SleepTimerManager.start(m)
-                    Toast.makeText(requireContext(), "ТВ уснёт через $m мин", Toast.LENGTH_SHORT).show()
+                    SleepTimerManager.start(m, mode)
+                    val actionTxt = if (mode == TvTimerMode.POWER_OFF) "выключится" else "уснёт"
+                    Toast.makeText(
+                        requireContext(),
+                        "ТВ $actionTxt через $m мин (за 1 мин появится уведомление)",
+                        Toast.LENGTH_LONG
+                    ).show()
                 } else {
-                    SleepTimerManager.cancel()
-                    Toast.makeText(requireContext(), "Таймер сна отменён", Toast.LENGTH_SHORT).show()
+                    SleepTimerManager.cancel(notifyTv = true)
+                    Toast.makeText(requireContext(), "Таймер отменён", Toast.LENGTH_SHORT).show()
                 }
             }
             .show()

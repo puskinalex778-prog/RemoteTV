@@ -90,6 +90,7 @@ object AtvRemoteV2Client {
     private var pairingClientCert: X509Certificate? = null
     private var pairingServerCert: X509Certificate? = null
     private var pairingIp: String = ""
+    private var pairingUseFixed4: Boolean = false
 
     fun isConnected(): Boolean = _state.value is NativeRemoteState.Connected
 
@@ -304,6 +305,15 @@ object AtvRemoteV2Client {
 
     suspend fun startPairing(context: Context, ip: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanIp = ip.trim()
+        // Try standard Android TV Remote v2 (varint framing) first, then fallback to 4-byte framing if needed
+        val v2Res = attemptStartPairing(context, cleanIp, useFixed4Framing = false)
+        if (v2Res.isSuccess) return@withContext v2Res
+        val v1Res = attemptStartPairing(context, cleanIp, useFixed4Framing = true)
+        if (v1Res.isSuccess) return@withContext v1Res
+        v2Res
+    }
+
+    private fun attemptStartPairing(context: Context, cleanIp: String, useFixed4Framing: Boolean): Result<Unit> {
         closePairingSocket()
         try {
             val (sslContext, clientCert) = AtvCertStore.createSslContext(context.applicationContext)
@@ -322,24 +332,31 @@ object AtvRemoteV2Client {
             val input = BufferedInputStream(ssl.inputStream)
             val output = BufferedOutputStream(ssl.outputStream)
 
+            fun sendFrame(data: ByteArray) {
+                if (useFixed4Framing) MiniProto.writeFrameFixed4(output, data)
+                else MiniProto.writeFrame(output, data)
+            }
+
+            val protoVer = if (useFixed4Framing) 1 else 2
             val clientName = "${Build.MANUFACTURER} ${Build.MODEL}".trim().ifBlank { "RemoteTV" }
             val req = MiniProto.build {
-                writeVarintField(1, 2)
+                writeVarintField(1, protoVer)
                 writeVarintField(2, 200)
                 writeMessageField(10) {
                     writeStringField(1, "atvremote")
                     writeStringField(2, clientName)
                 }
             }
-            MiniProto.writeFrame(output, req)
+            sendFrame(req)
 
             val ack1 = MiniProto.parse(MiniProto.readFrame(input))
-            if (ack1.getInt(2) != 200 || !ack1.hasField(11)) {
-                throw IllegalStateException("ТВ отклонил запрос спаривания (status=${ack1.getInt(2)})")
+            val status1 = ack1.getInt(2)
+            if ((status1 != 200 && status1 != 0) || !ack1.hasField(11)) {
+                throw IllegalStateException("ТВ отклонил запрос спаривания (status=$status1)")
             }
 
             val opt = MiniProto.build {
-                writeVarintField(1, 2)
+                writeVarintField(1, protoVer)
                 writeVarintField(2, 200)
                 writeMessageField(20) {
                     writeMessageField(1) {
@@ -349,15 +366,16 @@ object AtvRemoteV2Client {
                     writeVarintField(3, 1)
                 }
             }
-            MiniProto.writeFrame(output, opt)
+            sendFrame(opt)
 
             val srvOpt = MiniProto.parse(MiniProto.readFrame(input))
-            if (srvOpt.getInt(2) != 200 || !srvOpt.hasField(20)) {
-                throw IllegalStateException("Ошибка согласования параметров спаривания")
+            val status2 = srvOpt.getInt(2)
+            if ((status2 != 200 && status2 != 0) || !srvOpt.hasField(20)) {
+                throw IllegalStateException("Ошибка согласования параметров спаривания (status=$status2)")
             }
 
             val cfg = MiniProto.build {
-                writeVarintField(1, 2)
+                writeVarintField(1, protoVer)
                 writeVarintField(2, 200)
                 writeMessageField(30) {
                     writeMessageField(1) {
@@ -367,11 +385,12 @@ object AtvRemoteV2Client {
                     writeVarintField(2, 1)
                 }
             }
-            MiniProto.writeFrame(output, cfg)
+            sendFrame(cfg)
 
             val cfgAck = MiniProto.parse(MiniProto.readFrame(input))
-            if (cfgAck.getInt(2) != 200 || !cfgAck.hasField(31)) {
-                throw IllegalStateException("ТВ не подтвердил отображение кода")
+            val status3 = cfgAck.getInt(2)
+            if ((status3 != 200 && status3 != 0) || !cfgAck.hasField(31)) {
+                throw IllegalStateException("ТВ не подтвердил отображение кода (status=$status3)")
             }
 
             pairingSocket = ssl
@@ -380,11 +399,12 @@ object AtvRemoteV2Client {
             pairingClientCert = clientCert
             pairingServerCert = serverCert
             pairingIp = cleanIp
+            pairingUseFixed4 = useFixed4Framing
             _state.value = NativeRemoteState.PairingCodeShown(cleanIp)
-            Result.success(Unit)
+            return Result.success(Unit)
         } catch (e: Exception) {
             closePairingSocket()
-            Result.failure(e)
+            return Result.failure(e)
         }
     }
 
@@ -418,17 +438,22 @@ object AtvRemoteV2Client {
             }
 
             val secretMsg = MiniProto.build {
-                writeVarintField(1, 2)
+                writeVarintField(1, if (pairingUseFixed4) 1 else 2)
                 writeVarintField(2, 200)
                 writeMessageField(40) {
                     writeBytesField(1, hash)
                 }
             }
-            MiniProto.writeFrame(output, secretMsg)
+            if (pairingUseFixed4) {
+                MiniProto.writeFrameFixed4(output, secretMsg)
+            } else {
+                MiniProto.writeFrame(output, secretMsg)
+            }
 
             val secretAck = MiniProto.parse(MiniProto.readFrame(input))
-            if (secretAck.getInt(2) != 200 || !secretAck.hasField(41)) {
-                return@withContext Result.failure(IllegalStateException("ТВ отклонил код спаривания (status=${secretAck.getInt(2)})"))
+            val secretStatus = secretAck.getInt(2)
+            if ((secretStatus != 200 && secretStatus != 0) || !secretAck.hasField(41)) {
+                return@withContext Result.failure(IllegalStateException("ТВ отклонил код спаривания (status=$secretStatus)"))
             }
 
             closePairingSocket()

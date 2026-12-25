@@ -15,8 +15,8 @@ android {
         applicationId = "com.tvlink.phone"
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
-        versionName = "5.1.0"
+        versionCode = 8
+        versionName = "6.0.0"
     }
 
     signingConfigs {

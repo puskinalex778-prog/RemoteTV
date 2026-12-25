@@ -18,6 +18,14 @@ object PhonePrefs {
     private const val KEY_SENSITIVITY = "mouse_sensitivity"
     private const val KEY_HISTORY = "text_history"
     private const val KEY_PAIRED_PREFIX = "atv_paired_"
+    private const val KEY_PROTO_PREFIX = "atv_proto_"
+
+    fun getAtvProtocolForIp(context: Context, ip: String): Int =
+        prefs(context).getInt(KEY_PROTO_PREFIX + ip.trim(), 0) // 0=auto, 1=v1, 2=v2
+
+    fun setAtvProtocolForIp(context: Context, ip: String, proto: Int) {
+        prefs(context).edit().putInt(KEY_PROTO_PREFIX + ip.trim(), proto).apply()
+    }
     private const val KEY_MIRROR_QUALITY = "mirror_quality" // 0=Fast(480p), 1=Balanced(720p), 2=HD(1080p)
     private const val KEY_MIRROR_AUDIO = "mirror_audio"
     private const val KEY_MIRROR_H264 = "mirror_h264"

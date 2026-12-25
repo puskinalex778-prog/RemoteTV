@@ -371,9 +371,9 @@ class MainActivity : AppCompatActivity() {
                             binding.tvConnSub.text = "${c.ip} · Файлы/Экран: ОК · $nativeTxt"
                             binding.btnConnectTop.text = "Сменить"
 
-                            // Only show pairing banner if Accessibility remote is NOT active (don't nag if remote already works!)
-                            val showPairBanner = !c.accessibilityEnabled &&
-                                (native is NativeRemoteState.NeedsPairing || native is NativeRemoteState.PairingCodeShown)
+                            // Show pairing banner whenever native Google TV Remote (v1/v2) is available so user gets 100% hardware D-Pad/OK!
+                            val showPairBanner = native is NativeRemoteState.NeedsPairing ||
+                                native is NativeRemoteState.PairingCodeShown
                             binding.bannerNativePair.visibility = if (showPairBanner) View.VISIBLE else View.GONE
                             binding.tvAccWarning.visibility =
                                 if (!showPairBanner && !c.accessibilityEnabled && native !is NativeRemoteState.Disconnected) View.VISIBLE else View.GONE
@@ -438,8 +438,12 @@ class MainActivity : AppCompatActivity() {
     private fun showNativePairCodeDialog(ip: String) {
         pairDialog?.dismiss()
         val pb = DialogAtvPairBinding.inflate(layoutInflater)
+        val isV1 = AtvRemoteV2Client.activePairingProtocol == 1
+        val pinLen = if (isV1) 4 else 6
+        pb.etAtvPairCode.filters = arrayOf(android.text.InputFilter.LengthFilter(pinLen))
+        pb.etAtvPairCode.hint = if (isV1) "Например: A4F2" else "Например: A3F19C"
         pb.tvPairInfo.text =
-            "На экране телевизора ($ip) появился 6-значный код (цифры и буквы A–F). Введите его ниже — пульт и ввод текста заработают во всех приложениях!"
+            "На экране телевизора ($ip) появился $pinLen-значный код (цифры и буквы A–F). Введите его ниже — кнопки пульта (вверх/вниз/влево/вправо/OK) заработают на аппаратном уровне во всех приложениях!"
 
         val dlg = AlertDialog.Builder(this)
             .setView(pb.root)

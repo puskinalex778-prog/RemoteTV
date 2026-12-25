@@ -92,7 +92,12 @@ object AtvRemoteV2Client {
     private var pairingIp: String = ""
     private var pairingUseFixed4: Boolean = false
 
-    fun isConnected(): Boolean = _state.value is NativeRemoteState.Connected
+    @Volatile
+    var activePairingProtocol: Int = 2 // 1 = Polo JSON v1 (4-char HEX), 2 = Protobuf v2 (6-char HEX)
+        private set
+
+    fun isConnected(): Boolean =
+        _state.value is NativeRemoteState.Connected || AtvRemoteV1Client.isConnected()
 
     fun connect(context: Context, ip: String) {
         val cleanIp = ip.trim()
@@ -102,6 +107,12 @@ object AtvRemoteV2Client {
         currentIp = cleanIp
         _state.value = NativeRemoteState.Connecting(cleanIp)
         running.set(true)
+
+        // If previously paired with v1, connect directly with v1 immediately!
+        if (PhonePrefs.getAtvProtocolForIp(appCtx, cleanIp) == 1) {
+            tryConnectV1(appCtx, cleanIp)
+            return
+        }
 
         scope.launch {
             var sslSocket: SSLSocket? = null
@@ -115,7 +126,8 @@ object AtvRemoteV2Client {
 
                 sslSocket = sslContext.socketFactory.createSocket(rawSocket, cleanIp, PORT_REMOTE, true) as SSLSocket
                 sslSocket.useClientMode = true
-                sslSocket.soTimeout = 20_000
+                // Short timeout for initial v2 server greeting so v1 TVs (where client speaks first) switch in 2.5s!
+                sslSocket.soTimeout = 2500
                 sslSocket.startHandshake()
                 handshakeCompleted = true
                 remoteSocket = sslSocket
@@ -197,7 +209,9 @@ object AtvRemoteV2Client {
                             enqueueFrame(reply)
                         }
                         msg.hasField(40) -> {
+                            sslSocket.soTimeout = 20_000
                             PhonePrefs.setPairedForIp(appCtx, cleanIp, true)
+                            PhonePrefs.setAtvProtocolForIp(appCtx, cleanIp, 2)
                             _state.value = NativeRemoteState.Connected(cleanIp, tvModel)
                         }
                         msg.hasField(8) -> {
@@ -243,30 +257,22 @@ object AtvRemoteV2Client {
                 writerThread.interrupt()
             } catch (e: Exception) {
                 if (running.get()) {
-                    val wasPaired = PhonePrefs.isPairedForIp(appCtx, cleanIp)
-                    if (!handshakeCompleted && (e is SSLHandshakeException || !wasPaired)) {
-                        val pairingOpen = isPortOpen(cleanIp, PORT_PAIRING)
-                        if (pairingOpen) {
-                            if (e is SSLHandshakeException) {
-                                PhonePrefs.setPairedForIp(appCtx, cleanIp, false)
-                            }
-                            _state.value = NativeRemoteState.NeedsPairing(cleanIp)
-                        } else {
-                            _state.value = NativeRemoteState.Unavailable(
-                                cleanIp,
-                                e.localizedMessage ?: "Служба Android TV Remote не найдена"
-                            )
+                    // Before giving up on v2, try official Google Android TV Remote v1 binary protocol (port 6466)!
+                    if (handshakeCompleted || PhonePrefs.isPairedForIp(appCtx, cleanIp)) {
+                        tryConnectV1(appCtx, cleanIp)
+                        return@launch
+                    }
+                    val pairingOpen = isPortOpen(cleanIp, PORT_PAIRING)
+                    if (pairingOpen) {
+                        if (e is SSLHandshakeException) {
+                            PhonePrefs.setPairedForIp(appCtx, cleanIp, false)
                         }
-                    } else if (wasPaired) {
-                        // Wi-Fi dropped or TV slept — keep Disconnected so onResume auto-reconnects seamlessly
-                        _state.value = NativeRemoteState.Disconnected(cleanIp)
+                        _state.value = NativeRemoteState.NeedsPairing(cleanIp)
                     } else {
-                        val pairingOpen = isPortOpen(cleanIp, PORT_PAIRING)
-                        _state.value = if (pairingOpen) {
-                            NativeRemoteState.NeedsPairing(cleanIp)
-                        } else {
-                            NativeRemoteState.Unavailable(cleanIp, e.localizedMessage ?: "Нет связи")
-                        }
+                        _state.value = NativeRemoteState.Unavailable(
+                            cleanIp,
+                            e.localizedMessage ?: "Служба Android TV Remote не найдена"
+                        )
                     }
                 }
             } finally {
@@ -291,6 +297,28 @@ object AtvRemoteV2Client {
         }
     }
 
+    private fun tryConnectV1(appCtx: Context, cleanIp: String) {
+        running.set(false)
+        AtvRemoteV1Client.connect(
+            context = appCtx,
+            ip = cleanIp,
+            onConnected = { tvModel ->
+                activePairingProtocol = 1
+                PhonePrefs.setAtvProtocolForIp(appCtx, cleanIp, 1)
+                _state.value = NativeRemoteState.Connected(cleanIp, tvModel)
+            },
+            onFailed = { wasConfigured ->
+                if (wasConfigured) {
+                    _state.value = NativeRemoteState.Disconnected(cleanIp)
+                } else if (isPortOpen(cleanIp, PORT_PAIRING)) {
+                    _state.value = NativeRemoteState.NeedsPairing(cleanIp)
+                } else {
+                    _state.value = NativeRemoteState.Unavailable(cleanIp, "Нет связи с Android TV Remote")
+                }
+            }
+        )
+    }
+
     fun disconnect() {
         running.set(false)
         outgoingQueue.clear()
@@ -299,18 +327,27 @@ object AtvRemoteV2Client {
         } catch (_: Exception) {
         }
         remoteSocket = null
+        AtvRemoteV1Client.disconnect()
         closePairingSocket()
         _state.value = NativeRemoteState.Idle
     }
 
     suspend fun startPairing(context: Context, ip: String): Result<Unit> = withContext(Dispatchers.IO) {
         val cleanIp = ip.trim()
-        // Try standard Android TV Remote v2 (varint framing) first, then fallback to 4-byte framing if needed
+        // 1. Try Google Android TV Remote v2 (Protobuf varint, 6-char HEX PIN)
         val v2Res = attemptStartPairing(context, cleanIp, useFixed4Framing = false)
-        if (v2Res.isSuccess) return@withContext v2Res
-        val v1Res = attemptStartPairing(context, cleanIp, useFixed4Framing = true)
-        if (v1Res.isSuccess) return@withContext v1Res
-        v2Res
+        if (v2Res.isSuccess) {
+            activePairingProtocol = 2
+            return@withContext v2Res
+        }
+        // 2. Try official Google Android TV Remote v1 (Polo JSON, 4-char HEX PIN — used by X96Mini & Android 7-11!)
+        val v1Res = AtvRemoteV1Client.startPairing(context, cleanIp)
+        if (v1Res.isSuccess) {
+            activePairingProtocol = 1
+            _state.value = NativeRemoteState.PairingCodeShown(cleanIp)
+            return@withContext v1Res
+        }
+        v1Res
     }
 
     private fun attemptStartPairing(context: Context, cleanIp: String, useFixed4Framing: Boolean): Result<Unit> {
@@ -409,6 +446,14 @@ object AtvRemoteV2Client {
     }
 
     suspend fun finishPairing(context: Context, rawPin: String): Result<Unit> = withContext(Dispatchers.IO) {
+        if (activePairingProtocol == 1) {
+            val res = AtvRemoteV1Client.finishPairing(context, rawPin)
+            if (res.isSuccess) {
+                val target = currentIp.ifBlank { PhonePrefs.getLastIp(context) }
+                tryConnectV1(context.applicationContext, target)
+            }
+            return@withContext res
+        }
         val code = rawPin.trim().uppercase(Locale.US)
         if (code.length != 6 || !code.all { it in '0'..'9' || it in 'A'..'F' }) {
             return@withContext Result.failure(IllegalArgumentException("Введите ровно 6 символов (0-9, A-F) с экрана ТВ"))
@@ -467,9 +512,10 @@ object AtvRemoteV2Client {
     }
 
     fun cancelPairing() {
+        AtvRemoteV1Client.cancelPairing()
         closePairingSocket()
         if (_state.value is NativeRemoteState.PairingCodeShown) {
-            _state.value = NativeRemoteState.NeedsPairing(pairingIp)
+            _state.value = NativeRemoteState.NeedsPairing(pairingIp.ifBlank { currentIp })
         }
     }
 
@@ -489,6 +535,9 @@ object AtvRemoteV2Client {
     }
 
     fun sendKey(keyName: String, direction: Int = 3): Boolean {
+        if (AtvRemoteV1Client.isConnected()) {
+            return AtvRemoteV1Client.sendKey(keyName, direction)
+        }
         if (!isConnected()) return false
         val keyCode = mapKeyNameToAndroidKeyCode(keyName) ?: return false
         val msg = MiniProto.build {
@@ -513,6 +562,9 @@ object AtvRemoteV2Client {
     }
 
     fun sendText(text: String, submit: Boolean = false): Boolean {
+        if (AtvRemoteV1Client.isConnected()) {
+            return AtvRemoteV1Client.sendText(text, submit)
+        }
         if (!isConnected() || text.isEmpty()) return false
         val msg = MiniProto.build {
             writeMessageField(21) {
